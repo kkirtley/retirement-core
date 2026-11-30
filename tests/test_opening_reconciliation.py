@@ -185,3 +185,59 @@ def test_opening_tax_records_cover_liability_without_reposting_cash(prior_withho
     assert row.federal_tax_payment == 580
     assert row.gross_income == 25000
     assert result.annual_accounts[0].ending_balance == 24515
+
+
+@pytest.mark.parametrize(
+    ("change", "code", "source_ids"),
+    [
+        ({"prior_year_end_balances": {"cash": "100"}}, "opening_account_mismatch", ()),
+        (
+            {
+                "postings": [
+                    {
+                        "id": "unknown-destination",
+                        "posting_date": "2026-02-01",
+                        "destination_account_id": "unknown",
+                        "amount": "50",
+                    }
+                ]
+            },
+            "unknown_opening_account",
+            ("unknown-destination",),
+        ),
+        (
+            {
+                "postings": [
+                    {
+                        "id": "duplicate",
+                        "posting_date": f"2026-02-{day:02d}",
+                        "destination_account_id": "cash",
+                        "amount": "25",
+                    }
+                    for day in (1, 2)
+                ]
+            },
+            "duplicate_opening_posting",
+            (),
+        ),
+    ],
+)
+def test_opening_audit_rejects_unmapped_or_repeated_activity(change, code, source_ids):
+    payload = _payload()
+    payload["plan"]["opening_history"].update(change)
+    request = ProjectionRequest.model_validate(payload)
+
+    with pytest.raises(CalculationInputError) as error:
+        run_projection(request)
+
+    assert error.value.code == code
+    assert error.value.source_ids == source_ids
+
+
+def test_opening_posting_rejects_transfer_to_same_account():
+    payload = _payload()
+    posting = payload["plan"]["opening_history"]["postings"][0]
+    posting["destination_account_id"] = posting["source_account_id"]
+
+    with pytest.raises(ValueError, match="at least one account and distinct sides"):
+        ProjectionRequest.model_validate(payload)

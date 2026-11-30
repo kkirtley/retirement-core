@@ -4,7 +4,9 @@ from pathlib import Path
 
 import pytest
 
+from retirement_core.application.services import ProjectionService
 from retirement_core.domain.enums import FilingStatus, TransactionType
+from retirement_core.domain.errors import CalculationInputError
 from retirement_core.domain.models import ProjectionRequest, ProjectionResult
 from retirement_core.engine.ledger import reconcile_account, reconcile_household_cash
 from retirement_core.engine.projection import run_projection
@@ -344,3 +346,25 @@ def test_insufficient_cash_fails(medicare_rules_2028: MedicareIrmaaRules) -> Non
 
     with pytest.raises(ValueError, match="would make account premium-cash negative"):
         run_projection(request, medicare_irmaa_rules_by_year={2028: medicare_rules_2028})
+
+
+def test_service_requires_medicare_rules_only_when_enrollment_enters_projection(tmp_path):
+    service = ProjectionService(JsonRuleDatasetProvider(tmp_path))
+    plan = _request(
+        medicare_people=[_medicare_person("spouse_a", part_b="2029-01-01", part_d=None)],
+        historical_magi=None,
+    )
+
+    result = service.run(plan)
+
+    assert result.annual_household[0].medicare_costs == Decimal("0")
+
+    active = _request(
+        medicare_people=[_medicare_person("spouse_a", part_b="2028-12-31", part_d=None)],
+        historical_magi=None,
+    )
+    with pytest.raises(CalculationInputError) as error:
+        service.run(active)
+
+    assert error.value.code == "missing_medicare_rules"
+    assert error.value.year == 2028

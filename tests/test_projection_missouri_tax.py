@@ -3,7 +3,9 @@ from pathlib import Path
 
 import pytest
 
+from retirement_core.application.services import ProjectionService
 from retirement_core.domain.enums import FilingStatus, TransactionType
+from retirement_core.domain.errors import CalculationInputError
 from retirement_core.domain.models import ProjectionRequest, ProjectionResult
 from retirement_core.engine.ledger import reconcile_account, reconcile_household_cash
 from retirement_core.engine.projection import run_projection
@@ -406,3 +408,22 @@ def test_pretax_rollover_is_excluded_from_federal_and_missouri_income(
     assert household.federal_tax_result.gross_income == 0
     assert household.gross_income == 0
     assert_reconciles(result)
+
+
+def test_service_records_projected_missouri_rule_provenance():
+    service = ProjectionService(JsonRuleDatasetProvider(Path("data/rules")))
+
+    result = service.run(request(pension="50000"))
+
+    assert result.annual_household[0].missouri_tax_result is not None
+    assert result.provenance["missouri_tax_dataset_status:2026"] == "projected"
+
+
+def test_service_rejects_missing_missouri_rules(tmp_path):
+    service = ProjectionService(JsonRuleDatasetProvider(tmp_path))
+
+    with pytest.raises(CalculationInputError) as error:
+        service.run(request(pension="50000"))
+
+    assert error.value.code == "missing_missouri_rules"
+    assert error.value.year == 2026

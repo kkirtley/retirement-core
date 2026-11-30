@@ -111,3 +111,53 @@ def test_multiple_owner_provenance_must_be_consistent() -> None:
         _aggregate((_se(), _se("b").model_copy(update={"dataset_id": "other"})))
     with pytest.raises(ValueError, match="consistent rule provenance"):
         _aggregate((_se(), _se("b").model_copy(update={"rule_provenance": "other"})))
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"net_business_profit": Decimal("-1")}, "components cannot be negative"),
+        (
+            {"deductible_employer_equivalent_tax": Decimal("20.01")},
+            "Deductible SE tax cannot exceed",
+        ),
+        ({"rule_provenance": ""}, "Self-employment dataset ID and provenance are required"),
+    ],
+)
+def test_component_validation_rejects_invalid_self_employment_details(changes, message):
+    component = _se().model_copy(update=changes)
+
+    with pytest.raises(ValueError, match=message):
+        _aggregate((component,))
+
+
+def test_aggregation_rejects_additional_medicare_from_another_year():
+    with pytest.raises(ValueError, match="Additional Medicare tax year"):
+        _aggregate(additional=_additional(year=2027))
+
+
+@pytest.mark.parametrize(
+    ("amount", "dataset_id", "message"),
+    [
+        ("-0.01", "fed-2026", "Ordinary federal income tax cannot be negative"),
+        ("100", "", "Ordinary income tax dataset ID and provenance are required"),
+    ],
+)
+def test_aggregation_requires_valid_ordinary_tax(amount, dataset_id, message):
+    with pytest.raises(ValueError, match=message):
+        aggregate_federal_tax_liability(
+            2026,
+            FilingStatus.MARRIED_FILING_JOINTLY,
+            _ordinary(amount),
+            dataset_id,
+            "Federal rules",
+        )
+
+
+def test_liability_result_rejects_total_that_differs_from_components():
+    result = _aggregate((_se(),), _additional())
+    data = result.model_dump()
+    data["gross_federal_tax_liability"] += Decimal("0.01")
+
+    with pytest.raises(ValueError, match="total must equal its components"):
+        type(result).model_validate(data)

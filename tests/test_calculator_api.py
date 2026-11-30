@@ -256,3 +256,136 @@ def test_partial_window_does_not_book_income_after_end_date(client: TestClient) 
     failed = client.post("/api/v1/runs", json=request)
     assert failed.status_code == 422
     assert failed.json()["detail"]["code"] == "unclassified_taxable_income"
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        ({"projection_start": "2027-07-01"}, "RMD distribution year"),
+        ({"posting_date": "2026-07-01"}, "precede the projection start"),
+        ({"posting_date": "2025-12-31"}, "precede the projection start"),
+        ({"birth_date": "1960-01-01"}, "No current-year RMD is due"),
+        ({"destination_account_id": None}, "supports cash distributions"),
+        ({"destination_account_id": "another-ira"}, "supports cash distributions"),
+    ],
+)
+def test_ytd_rmd_rejects_ineligible_historical_payments(client, override, message) -> None:
+    request = {
+        "tax_year": 2026,
+        "projection_start": override.get("projection_start", "2026-07-01"),
+        "owners": [{"owner_id": "a", "date_of_birth": override.get("birth_date", "1950-01-01")}],
+        "accounts": [
+            {
+                "account_id": account,
+                "owner_id": "a",
+                "account_type": "traditional_ira",
+                "prior_year_end_balance": "237000",
+            }
+            for account in ("ira", "another-ira")
+        ],
+        "payments": [
+            {
+                "group_id": "ira:a",
+                "owner_id": "a",
+                "posting": {
+                    "id": "distribution",
+                    "posting_date": override.get("posting_date", "2026-06-30"),
+                    "amount": "1000",
+                    "source_account_id": "ira",
+                    "destination_account_id": override.get("destination_account_id", "cash"),
+                },
+            }
+        ],
+    }
+
+    response = client.post(f"{PREFIX}/rmd/ytd", json=request)
+
+    assert response.status_code == 422, response.text
+    assert message in response.json()["detail"]["message"]
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        ({"distribution_date": "2025-12-31"}, "distribution date must match the tax year"),
+        ({"available_balances": {}}, "current balance for each supplied account"),
+        ({"owner_exclusion_reductions": {"unknown": "1"}}, "exclusion reduction owner is unknown"),
+    ],
+)
+def test_qcd_rejects_inconsistent_execution_inputs(client, override, message) -> None:
+    request = {
+        "tax_year": 2026,
+        "owners": [{"owner_id": "a", "date_of_birth": "1950-01-01"}],
+        "accounts": [
+            {
+                "account_id": "ira",
+                "owner_id": "a",
+                "account_type": "traditional_ira",
+                "prior_year_end_balance": "237000",
+            }
+        ],
+        "distribution_date": "2026-12-31",
+        "available_balances": {"ira": "237000"},
+        "policy": {"enabled": True},
+        **override,
+    }
+
+    response = client.post(f"{PREFIX}/qcd", json=request)
+
+    assert response.status_code == 422, response.text
+    assert message in response.json()["detail"][0]["msg"]
+
+
+@pytest.mark.parametrize(
+    ("case", "message"),
+    [
+        ("duplicate-owner", "owner IDs must be unique"),
+        ("duplicate-account", "account IDs must be unique"),
+        ("unknown-owner", "accounts must reference a supplied owner"),
+    ],
+)
+def test_rmd_rejects_duplicate_ids_and_unknown_account_owner(client, case, message):
+    owner = {"owner_id": "a", "date_of_birth": "1950-01-01"}
+    account = {
+        "account_id": "ira",
+        "owner_id": "a",
+        "account_type": "traditional_ira",
+        "prior_year_end_balance": "237000",
+    }
+    request = {"tax_year": 2026, "owners": [owner], "accounts": [account]}
+    if case == "duplicate-owner":
+        request["owners"].append(owner)
+    elif case == "duplicate-account":
+        request["accounts"].append(account)
+    else:
+        account["owner_id"] = "unknown"
+
+    response = client.post(f"{PREFIX}/rmd", json=request)
+
+    assert response.status_code == 422, response.text
+    assert message in response.json()["detail"][0]["msg"]
+
+
+def test_calculator_reports_year_for_missing_rule_dataset(client):
+    response = client.post(
+        f"{PREFIX}/tax/federal-ordinary",
+        json={"tax_year": 2028, "filing_status": FILING, "ordinary_income": "50000"},
+    )
+
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"]["code"] == "missing_rule_dataset"
+    assert response.json()["detail"]["year"] == 2028
+
+
+def test_plan_validation_reports_schema_version(client):
+    request = json.loads(Path("examples/baseline_plan.json").read_text(encoding="utf-8"))
+
+    response = client.post("/api/v1/plans/validate", json=request["plan"])
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "valid": True,
+        "errors": [],
+        "warnings": [],
+        "schema_version": "1.0",
+    }
