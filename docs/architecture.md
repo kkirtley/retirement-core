@@ -19,6 +19,12 @@ optimizer settings, warnings, summaries and provenance.
 Use `Decimal` in Python and `NUMERIC` in PostgreSQL. Never use binary floating
 point for money or tax calculations.
 
+## Calculator boundaries
+
+The typed HTTP endpoints in the [calculator guide](calculators.md) are adapters
+to Python calculation functions. Projection orchestration calls those functions
+directly and never depends on sibling HTTP calls or a stored user account.
+
 ## Transaction timing
 
 The current projection engine uses a temporary deterministic annual convention:
@@ -41,11 +47,12 @@ Roth conversions form the supported ordinary-income subtotal. Roth conversions a
 taxable but not spendable. Federal tax is paid from the explicitly configured cash
 account and participates in household cash-flow reconciliation.
 
-Gross Social Security benefits are calculated separately for each modeled spouse and
-are fully spendable. Benefits begin in the claim month; the claim year includes that
-month through December; COLA applies each January after the claim year; and monthly
-benefits are rounded to cents before annual aggregation. The annual model ignores the
-one-month payment lag.
+Social Security entitlement and cash receipt are distinct. Receipt defaults to the
+following month; projections filter receipts by the active date window and tax year.
+COLA follows the entitlement month, so a December benefit received in January
+does not get January's COLA. Exact day-of-month payment and survivor rules remain
+unmodeled. Recurring income is clipped to the projection period; partial boundary
+months require an explicit annual override when the model cannot infer the amount.
 
 Social Security taxation is calculated jointly for 2026 MFJ using only currently
 modeled supported provisional-income sources: federally taxable pensions, Roth

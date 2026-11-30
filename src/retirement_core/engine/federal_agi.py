@@ -165,7 +165,9 @@ def build_annual_federal_agi(
             case TransactionType.RMD_DISTRIBUTION:
                 taxable_rmd += entry.taxable_ordinary_income
                 rmd_provenance = (
-                    "generated taxable Traditional 401(k) RMD distribution"
+                    "reconciled opening fully taxable IRA distribution"
+                    if entry.is_opening_actual
+                    else "generated taxable Traditional 401(k) RMD distribution"
                     if entry.rmd_obligation_group_type
                     is RmdObligationGroupType.TRADITIONAL_401K_PLAN
                     else "generated taxable IRA RMD distribution"
@@ -232,7 +234,7 @@ def build_annual_federal_agi(
                     )
 
     for transaction in plan_transactions:
-        if transaction.transaction_type is not TransactionType.TRANSFER:
+        if transaction.transaction_type is not TransactionType.PRETAX_ROLLOVER:
             continue
         source = accounts.get(transaction.source_account_id or "")
         destination = accounts.get(transaction.destination_account_id or "")

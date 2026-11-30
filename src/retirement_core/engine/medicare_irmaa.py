@@ -69,7 +69,14 @@ def calculate_annual_irmaa(
     people: list[MedicarePersonInput],
     completed_projection_tax_records: Mapping[int, IrmaaTaxRecordInput],
     historical_tax_records: Mapping[int, IrmaaTaxRecordInput],
+    *,
+    period_start: date | None = None,
+    period_end: date | None = None,
 ) -> AnnualIrmaaResult:
+    start = period_start or date(rules.premium_year, 1, 1)
+    end = period_end or date(rules.premium_year, 12, 31)
+    if start.year != rules.premium_year or end.year != rules.premium_year or start > end:
+        raise ValueError("Medicare coverage period must be within the premium year")
     magi = resolve_lookback_magi(
         rules.premium_year,
         rules.magi_lookback_years,
@@ -87,7 +94,7 @@ def calculate_annual_irmaa(
     )
 
     person_results = tuple(
-        _calculate_person(rules.premium_year, rules.part_b_standard_monthly_premium, tier, person)
+        _calculate_person(start, end, rules.part_b_standard_monthly_premium, tier, person)
         for person in people
     )
     part_b_base = sum((item.annual_part_b_base for item in person_results), Decimal("0"))
@@ -119,12 +126,30 @@ def _contains(tier: IrmaaTier, amount: Decimal) -> bool:
     return lower_ok and upper_ok
 
 
-def _enrollment_months(enrollment_date: date | None, premium_year: int) -> int:
-    if enrollment_date is None or enrollment_date.year > premium_year:
-        return 0
-    if enrollment_date.year < premium_year:
-        return 12
-    return 13 - enrollment_date.month
+def _enrollment_months(enrollment_date: date | None, start: date, end: date) -> int:
+    return len(medicare_charge_dates(enrollment_date, start, end))
+
+
+def medicare_charge_dates(enrollment_date: date | None, start: date, end: date) -> tuple[date, ...]:
+    """One full premium per covered month; first charge at the active boundary."""
+    if enrollment_date is None or enrollment_date > end:
+        return ()
+    first = max(start, enrollment_date)
+    return (first, *(date(end.year, month, 1) for month in range(first.month + 1, end.month + 1)))
+
+
+def validate_medicare_billing_dates(
+    enrollment_date: date | None, start: date, end: date, dates: tuple[date, ...]
+) -> None:
+    expected = medicare_charge_dates(enrollment_date, start, end)
+    actual = sorted(dates)
+    if len(actual) != len(expected) or any(
+        not first <= day <= end or day.month != first.month
+        for first, day in zip(expected, actual, strict=True)
+    ):
+        raise ValueError(
+            "Medicare billing dates must cover each active month once, on or after coverage starts"
+        )
 
 
 def _money(value: Decimal) -> Decimal:
@@ -132,13 +157,14 @@ def _money(value: Decimal) -> Decimal:
 
 
 def _calculate_person(
-    premium_year: int,
+    start: date,
+    end: date,
     part_b_base: Decimal,
     tier: IrmaaTier,
     person: MedicarePersonInput,
 ) -> MedicarePersonPremiumResult:
-    part_b_months = _enrollment_months(person.part_b_enrollment_date, premium_year)
-    part_d_months = _enrollment_months(person.part_d_enrollment_date, premium_year)
+    part_b_months = _enrollment_months(person.part_b_enrollment_date, start, end)
+    part_d_months = _enrollment_months(person.part_d_enrollment_date, start, end)
     part_d_plan_monthly = person.part_d_plan_monthly_premium or Decimal("0")
     annual_part_b_base = _money(part_b_base * part_b_months)
     annual_part_b_irmaa = _money(tier.part_b_irmaa_monthly * part_b_months)

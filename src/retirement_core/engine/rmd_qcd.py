@@ -98,6 +98,7 @@ class OwnerQcdResult(BaseModel):
     policy_allocation: Decimal
     actual_qcd: Decimal
     remaining_taxable_rmd: Decimal
+    rmd_satisfied_by_qcd: Decimal = ZERO
     accounts: tuple[AccountQcdAllocation, ...]
 
 
@@ -404,34 +405,53 @@ def calculate_qcd(
     rmd: RmdCalculationResult,
     rules: RmdQcdRules,
     owner_exclusion_reductions: dict[str, Decimal] | None = None,
+    *,
+    distribution_date: date | None = None,
+    available_balances: dict[str, Decimal] | None = None,
 ) -> QcdCalculationResult:
     target = _policy_target(policy, rmd)
     reductions = owner_exclusion_reductions or {}
-    year_end = date(rmd.tax_year, 12, 31)
+    payment_date = distribution_date or date(rmd.tax_year, 12, 31)
+    if payment_date.year != rmd.tax_year:
+        raise ValueError("QCD distribution date must be in the RMD tax year")
     owner_inputs = {owner.owner_id: owner for owner in owners}
     rmd_by_owner = {owner.owner_id: owner for owner in rmd.owners}
+    available = (
+        {a.account_id: a.prior_year_end_balance for a in accounts}
+        if available_balances is None
+        else available_balances
+    )
     eligible_accounts = [
         a
         for a in accounts
         if a.account_type in rules.account_eligibility.qcd_eligible_account_types
-        and a.prior_year_end_balance > 0
+        and available.get(a.account_id, ZERO) > 0
     ]
     capacity: dict[str, Decimal] = {}
     eligible_owner_ids: set[str] = set()
     for owner_id, owner in owner_inputs.items():
-        eligible = _meets_age(owner.date_of_birth, year_end, rules.qcd_eligibility_age)
+        eligible = _meets_age(owner.date_of_birth, payment_date, rules.qcd_eligibility_age)
         if eligible:
             eligible_owner_ids.add(owner_id)
         balance = sum(
-            (a.prior_year_end_balance for a in eligible_accounts if a.owner_id == owner_id), ZERO
+            (available[a.account_id] for a in eligible_accounts if a.owner_id == owner_id), ZERO
         )
-        legal_limit = max(
-            ZERO, rules.statutory_qcd_maximum_per_owner - reductions.get(owner_id, ZERO)
+        legal_limit = (
+            max(ZERO, rules.qcd_limit_for_year(rmd.tax_year) - reductions.get(owner_id, ZERO))
+            if eligible and balance > 0 and target > 0
+            else ZERO
         )
         capacity[owner_id] = _money(min(balance, legal_limit)) if eligible else ZERO
 
     allocations = {owner_id: ZERO for owner_id in owner_inputs}
     remaining = target
+    if policy.cover_owner_rmd_first and rules.tax_treatment.qcd_counts_toward_same_owner_rmd:
+        for oid in sorted(capacity):
+            owner_rmd = rmd_by_owner.get(oid)
+            if owner_rmd is not None:
+                allocations[oid] = min(remaining, capacity[oid], owner_rmd.qcd_satisfiable_rmd)
+                remaining -= allocations[oid]
+    discretionary_target = remaining
     if policy.allocation_method is QcdAllocationMethod.PROPORTIONAL_TO_OWNER_RMD:
         weights = {
             oid: rmd_by_owner[oid].required_minimum_distribution if oid in rmd_by_owner else ZERO
@@ -448,10 +468,11 @@ def calculate_qcd(
                 proposed = (
                     remaining
                     if index == len(weighted_owner_ids) - 1
-                    else _money(target * weights[oid] / total_weight)
+                    else _money(discretionary_target * weights[oid] / total_weight)
                 )
-                allocations[oid] = min(proposed, capacity[oid])
-                remaining = max(ZERO, remaining - allocations[oid])
+                allocated = min(proposed, remaining, capacity[oid] - allocations[oid])
+                allocations[oid] += allocated
+                remaining -= allocated
             for oid in sorted(capacity):
                 extra = min(remaining, capacity[oid] - allocations[oid])
                 allocations[oid] += extra
@@ -468,8 +489,10 @@ def calculate_qcd(
                 dict.fromkeys(account_owner[aid] for aid in account_order if aid in account_owner)
             )
         for oid in order:
-            amount = min(remaining, capacity.get(oid, ZERO))
-            allocations[oid] = amount
+            amount = min(remaining, capacity.get(oid, ZERO) - allocations.get(oid, ZERO))
+            if oid not in allocations:
+                continue
+            allocations[oid] += amount
             remaining -= amount
 
     owner_results: list[OwnerQcdResult] = []
@@ -486,7 +509,7 @@ def calculate_qcd(
         account_allocations: list[AccountQcdAllocation] = []
         left = owner_amount
         for account in candidates:
-            amount = _money(min(left, account.prior_year_end_balance))
+            amount = _money(min(left, available[account.account_id]))
             if amount:
                 account_allocations.append(
                     AccountQcdAllocation(account_id=account.account_id, owner_id=oid, amount=amount)
@@ -507,6 +530,7 @@ def calculate_qcd(
                 policy_allocation=owner_amount,
                 actual_qcd=owner_amount,
                 remaining_taxable_rmd=_money(max(ZERO, gross_rmd - offset)),
+                rmd_satisfied_by_qcd=_money(offset),
                 accounts=tuple(account_allocations),
             )
         )

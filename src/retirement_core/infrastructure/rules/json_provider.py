@@ -15,7 +15,10 @@ class JsonRuleDatasetProvider:
             raise FileNotFoundError(
                 f"No rule dataset for type={dataset_type}, jurisdiction={jurisdiction}, year={year}"
             )
-        return RuleDataset.model_validate_json(path.read_text(encoding="utf-8"))
+        dataset = self._read_dataset(path, dataset_type, jurisdiction)
+        if (dataset.premium_year if dataset_type == "medicare_irmaa" else dataset.tax_year) != year:
+            raise ValueError(f"Dataset {dataset.dataset_id} does not match requested year {year}")
+        return dataset
 
     def get_applicable_dataset(
         self, dataset_type: str, jurisdiction: str, year: int
@@ -25,7 +28,7 @@ class JsonRuleDatasetProvider:
         candidates: list[RuleDataset] = []
         if directory.exists():
             for path in directory.glob("*.json"):
-                dataset = RuleDataset.model_validate_json(path.read_text(encoding="utf-8"))
+                dataset = self._read_dataset(path, dataset_type, jurisdiction)
                 if dataset.effective_from is None:
                     continue
                 if dataset.effective_from <= year_end and (
@@ -45,6 +48,18 @@ class JsonRuleDatasetProvider:
                 _version_key(item.version),
             ),
         )
+
+    @staticmethod
+    def _read_dataset(path: Path, dataset_type: str, jurisdiction: str) -> RuleDataset:
+        dataset = RuleDataset.model_validate_json(path.read_text(encoding="utf-8"))
+        metadata_type = (
+            "state_individual_income_tax" if dataset_type == "missouri_tax" else dataset_type
+        )
+        if dataset.dataset_type != metadata_type or dataset.jurisdiction != jurisdiction:
+            raise ValueError(
+                f"Dataset {dataset.dataset_id} does not match {jurisdiction} {dataset_type}"
+            )
+        return dataset
 
 
 def _version_key(version: str) -> tuple[tuple[int, int | str], ...]:

@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from retirement_core.domain.debt import AnnualDebtResult, DebtInput, DebtPaymentAllocation
 from retirement_core.domain.enums import (
     AccountType,
     CharitableGivingMethod,
@@ -27,6 +28,7 @@ from retirement_core.domain.enums import (
 )
 from retirement_core.domain.federal_liability import FederalTaxLiabilityResult
 from retirement_core.domain.medicare import AnnualIrmaaResult, MedicarePlanInput
+from retirement_core.domain.opening import OpeningHistory, OpeningReconciliation
 from retirement_core.domain.tax import AnnualFederalAgiResult
 
 NonNegativeMoney = Annotated[Decimal, Field(ge=0, decimal_places=2)]
@@ -98,7 +100,12 @@ class SocialSecurityInput(BaseModel):
     benefit_subtype: SocialSecurityBenefitSubtype | None = None
     claim_date: date
     monthly_benefit: NonNegativeMoney
+    benefit_basis: Literal["gross"] | None = Field(
+        default=None,
+        description="Gross benefit before Medicare or other deductions; never net bank deposit.",
+    )
     annual_cola: Percent = Decimal("0")
+    receipt_lag_months: Literal[0, 1] = 1
     destination_account_id: str
 
 
@@ -158,6 +165,15 @@ class ResolvedAnnualIncome(BaseModel):
     self_employment_tax_base: SelfEmploymentTaxBaseInput | None = None
 
 
+class IncomeReceiptInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    receipt_date: date
+    spendable_cash: NonNegativeMoney
+    taxable_amount: NonNegativeMoney = Decimal("0")
+    federal_withholding: NonNegativeMoney = Decimal("0")
+    state_withholding: NonNegativeMoney = Decimal("0")
+
+
 class IncomeInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: str
@@ -172,6 +188,7 @@ class IncomeInput(BaseModel):
     payroll_deductions_embedded_in_cash: str | None = None
     assumption_source: AssumptionSource | None = None
     annual_overrides: dict[int, AnnualIncomeOverride] = Field(default_factory=dict)
+    dated_receipts: tuple[IncomeReceiptInput, ...] = ()
     start_date: date
     stop_rule: IncomeStopRule | None = None
     end_date: date | None = None
@@ -305,6 +322,7 @@ class QcdPolicyInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: bool = False
     annual_qcd_floor: NonNegativeMoney = Decimal("0")
+    cover_owner_rmd_first: bool = False
     target_mode: QcdTargetMode = QcdTargetMode.NONE
     allocation_method: QcdAllocationMethod = QcdAllocationMethod.PROPORTIONAL_TO_OWNER_RMD
     owner_priority: list[str] = Field(default_factory=list)
@@ -363,8 +381,10 @@ class AnnualTransactionInput(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     id: str
     year: int
+    posting_date: date | None = None
     transaction_type: TransactionType
     amount: NonNegativeMoney
+    debt_payment: DebtPaymentAllocation | None = None
     source_account_id: str | None = None
     destination_account_id: str | None = None
     charitable_method: CharitableGivingMethod | None = None
@@ -380,6 +400,19 @@ class AnnualTransactionInput(BaseModel):
 
     @model_validator(mode="after")
     def validate_tax_classification(self) -> AnnualTransactionInput:
+        if self.transaction_type is TransactionType.DEBT_PAYMENT:
+            if (
+                self.debt_payment is None
+                or self.amount <= 0
+                or (self.debt_payment.principal + self.debt_payment.interest != self.amount)
+            ):
+                raise ValueError(
+                    "Debt payment must equal its principal plus interest and be positive"
+                )
+        elif self.debt_payment is not None:
+            raise ValueError("Debt allocation is only valid on a debt payment")
+        if self.posting_date is not None and self.posting_date.year != self.year:
+            raise ValueError("Transaction posting_date must match its year")
         if self.transaction_type is TransactionType.ROTH_CONVERSION:
             if self.taxable_amount is not None and self.taxable_amount > self.amount:
                 raise ValueError("Roth conversion taxable amount cannot exceed converted amount")
@@ -396,6 +429,8 @@ class PlanInput(BaseModel):
     filing_status: FilingStatus
     start_date: date
     end_date: date
+    opening_history: OpeningHistory | None = None
+    debts: tuple[DebtInput, ...] = ()
     people: list[PersonInput]
     accounts: list[AccountInput]
     social_security: list[SocialSecurityInput] = Field(default_factory=list)
@@ -413,7 +448,19 @@ class PlanInput(BaseModel):
 
     @model_validator(mode="after")
     def validate_plan_schedule(self) -> PlanInput:
+        debt_ids = {debt.id for debt in self.debts}
+        if len(debt_ids) != len(self.debts):
+            raise ValueError("Debt IDs must be unique")
+        if any(
+            item.debt_payment is not None and item.debt_payment.debt_id not in debt_ids
+            for item in self.transactions
+        ):
+            raise ValueError("Debt payments must reference a known debt")
+        if self.start_date > self.end_date:
+            raise ValueError("Plan start_date cannot follow end_date")
         people = {person.id: person for person in self.people}
+        if len(people) != len(self.people):
+            raise ValueError("Person IDs must be unique")
         accounts = {account.id: account for account in self.accounts}
         self_employment_by_owner: dict[str, str] = {}
         for account in self.accounts:
@@ -489,6 +536,7 @@ class RunOptions(BaseModel):
     reporting_frequency: str = "annual"
     persist_results: bool = True
     scenario_id: str = "baseline"
+    transaction_timing: Literal["annual", "dated"] = "annual"
 
 
 class ProjectionRequest(BaseModel):
@@ -568,6 +616,7 @@ class AnnualRmdOwnerResult(BaseModel):
     gross_rmd: Decimal
     qcd: Decimal
     taxable_rmd: Decimal
+    rmd_satisfied_by_qcd: Decimal = Decimal("0")
     destination_account_id: str | None
     accounts: tuple[AnnualRmdAccountResult, ...]
 
@@ -604,6 +653,7 @@ class AnnualRmdObligationGroupResult(BaseModel):
     payment_deadline: date | None
     divisor: Decimal | None
     required_amount: Decimal
+    ytd_paid: Decimal = Decimal("0")
     taxable_amount: Decimal
     rule_dataset_id: str
     timing_rule: str
@@ -620,6 +670,8 @@ class AnnualSocialSecurityBenefit(BaseModel):
     gross_benefit: Decimal
     benefit_period_start: date | None = None
     benefit_period_end: date | None = None
+    first_receipt_month: date | None = None
+    last_receipt_month: date | None = None
     applied_cola_years: int = 0
 
 
@@ -693,8 +745,11 @@ class TransactionLedgerEntry(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     transaction_id: str
     year: int
+    posting_date: date | None = None
+    is_opening_actual: bool = False
     transaction_type: TransactionType
     amount: NonNegativeMoney
+    debt_payment: DebtPaymentAllocation | None = None
     source_account_id: str | None = None
     destination_account_id: str | None = None
     charitable_method: CharitableGivingMethod | None = None
@@ -740,6 +795,8 @@ class ProjectionResult(BaseModel):
     engine_version: str
     plan_schema_version: str
     scenario_id: str
+    opening_reconciliation: OpeningReconciliation | None = None
+    annual_debts: tuple[AnnualDebtResult, ...] = ()
     annual_accounts: list[AnnualAccountResult]
     annual_household: list[AnnualHouseholdResult]
     transactions: list[TransactionLedgerEntry] = Field(default_factory=list)

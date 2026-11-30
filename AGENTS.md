@@ -42,9 +42,11 @@ configured annual return; partial years use simple inclusive actual-day proratio
 An account may override its return for a specific year. Growth is applied before
 generated and declared transactions.
 
-Only years with explicit federal and Missouri datasets are supported: there are no
-real federal or Missouri tax datasets after 2026. Medicare premium years are limited
-to the datasets present in the repository.
+Only years with explicit rule datasets are supported. Federal ordinary tax covers
+2026 and 2027 MFJ; Missouri has a provisional 2026 dataset. Medicare premium years
+and indexed QCD caps are limited to the values present in the repository.
+Standalone calculator routes call the same calculation functions as projections;
+see `docs/calculators.md` for their scope and input contracts.
 
 ## Repository structure
 

@@ -1,0 +1,13 @@
+{
+  "plan": {
+    "household_name": "Expected capability error example",
+    "filing_status": "married_filing_jointly",
+    "start_date": "2033-01-01",
+    "end_date": "2033-12-31",
+    "people": [{"id": "owner", "name": "Example", "date_of_birth": "1967-01-01"}],
+    "accounts": [{"id": "cash", "owner_id": "owner", "account_type": "cash", "starting_balance": "0"}],
+    "income": [{"id": "pension", "income_type": "pension", "owner_id": "owner", "annual_amount": "50000", "start_date": "2033-01-01", "destination_account_id": "cash"}],
+    "federal_tax_payment_account_id": "cash"
+  },
+  "options": {"persist_results": false}
+}

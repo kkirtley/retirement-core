@@ -76,18 +76,27 @@ class IrmaaMagiComposition(BaseModel):
         return self.federal_adjusted_gross_income + self.tax_exempt_interest
 
 
+class MedicareBillingDates(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    part_b_by_year: dict[int, tuple[date, ...]] = Field(default_factory=dict)
+    part_d_by_year: dict[int, tuple[date, ...]] = Field(default_factory=dict)
+
+
 class MedicarePlanInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     premium_payment_account_id: str
     base_premium_mode: MedicareBasePremiumMode
     people: list[MedicarePersonInput] = Field(default_factory=list)
     historical_tax_records: list[IrmaaTaxRecordInput] = Field(default_factory=list)
+    billing_dates_by_owner: dict[str, MedicareBillingDates] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def validate_unique_records(self) -> MedicarePlanInput:
         owner_ids = [person.owner_id for person in self.people]
         if len(owner_ids) != len(set(owner_ids)):
             raise ValueError("Medicare people must have unique owner IDs")
+        if self.billing_dates_by_owner.keys() - set(owner_ids):
+            raise ValueError("Medicare billing dates must reference an enrolled plan member")
         years = [record.tax_year for record in self.historical_tax_records]
         if len(years) != len(set(years)):
             raise ValueError("Historical IRMAA tax records must have unique tax years")

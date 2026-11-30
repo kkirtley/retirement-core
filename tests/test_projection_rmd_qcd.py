@@ -1,4 +1,5 @@
 import json
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
@@ -353,6 +354,27 @@ def test_qcd_capacity_shortfall_is_reported(
     assert annual.qcd == Decimal("9000.00")
     assert annual.qcd_capacity_shortfall == Decimal("3000.00")
     assert annual.warnings
+
+
+def test_qcd_uses_in_period_eligibility_and_live_capacity() -> None:
+    service = ProjectionService(JsonRuleDatasetProvider(Path("data/rules")))
+    policy = {"enabled": True, "target_mode": "fixed_floor", "annual_qcd_floor": "15000"}
+    request = _request(people=[_person("owner", "1955-12-15")], qcd_policy=policy)
+    before_eligible = request.model_copy(
+        update={"plan": request.plan.model_copy(update={"end_date": date(2026, 3, 31)})}
+    )
+    early = service.run(before_eligible).annual_household[0].rmd_qcd_result
+    assert early is not None and early.qcd == 0
+    result = service.run(
+        _request(
+            people=[_person("owner", "1955-01-01")],
+            accounts=[_account("ira", "owner", "traditional_ira", "20000", "-0.50"), _cash()],
+            qcd_policy=policy,
+        )
+    )
+    live = result.annual_household[0].rmd_qcd_result
+    assert live is not None and live.qcd == 10000 and live.qcd_capacity_shortfall == 5000
+    assert _balance(result, "ira") == 0
     _assert_reconciles(result)
 
 
@@ -376,11 +398,11 @@ def test_missing_taxable_rmd_source_policy_fails(
 
 
 def test_future_year_rmd_fails_closed_without_federal_tax_rules() -> None:
-    request = _request(year=2027)
+    request = _request(year=2028)
     service = ProjectionService(JsonRuleDatasetProvider(Path("data/rules")))
 
     with pytest.raises(
-        ValueError, match="Federal tax/AGI processing is unsupported for tax year 2027"
+        ValueError, match="Federal tax/AGI processing is unsupported for tax year 2028"
     ):
         service.run(request)
 

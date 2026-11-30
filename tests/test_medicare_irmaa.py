@@ -61,6 +61,42 @@ def test_tier_boundaries(
     assert result.people[0].part_d_irmaa_monthly == Decimal(part_d)
 
 
+@pytest.mark.parametrize(
+    ("status", "thresholds"),
+    [
+        (FilingStatus.SINGLE, (112000, 141000, 177000, 212000, 500000)),
+        (FilingStatus.MARRIED_FILING_JOINTLY, (224000, 282000, 354000, 424000, 750000)),
+    ],
+)
+def test_2027_cms_irmaa_cliffs(status: FilingStatus, thresholds: tuple[int, ...]) -> None:
+    dataset = JsonRuleDatasetProvider(Path("data/rules")).get_dataset(
+        "medicare_irmaa", "US-FED", 2027
+    )
+    rules = MedicareIrmaaRules.from_dataset(dataset)
+    b = ("0", "83.70", "209.40", "335.00", "460.60", "502.40")
+    d = ("0", "15.40", "39.70", "64.00", "88.30", "96.40")
+    person = MedicarePersonInput(
+        owner_id="owner",
+        part_b_enrollment_date=date(2027, 12, 1),
+        part_d_enrollment_date=date(2027, 12, 1),
+        part_d_plan_monthly_premium=Decimal("25"),
+    )
+    for i, threshold in enumerate(thresholds):
+        for delta in (Decimal("-0.01"), Decimal("0"), Decimal("0.01")):
+            expected = i + int(delta > 0 or (i == 4 and delta == 0))
+            result = calculate_annual_irmaa(
+                rules,
+                [person],
+                {2025: record(2025, status, str(threshold + delta))},
+                {},
+            )
+            assert result.magi_tax_year == 2025
+            assert result.tier_index == expected
+            assert result.household_total == Decimal("234.40") + Decimal(b[expected]) + Decimal(
+                d[expected]
+            )
+
+
 def test_magi_is_federal_agi_plus_tax_exempt_interest() -> None:
     composition = IrmaaMagiComposition(
         tax_year=2026,

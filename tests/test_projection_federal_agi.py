@@ -92,6 +92,7 @@ def test_pension_plus_taxable_social_security_agi(federal_rules: FederalTaxRules
                 "owner_id": "spouse_a",
                 "benefit_subtype": "retirement",
                 "claim_date": "2026-01-01",
+                "receipt_lag_months": 0,
                 "monthly_benefit": "2000",
                 "destination_account_id": "cash",
             }
@@ -244,7 +245,7 @@ def test_pretax_rollover_is_excluded_from_agi_and_irmaa(
             {
                 "id": "pretax-rollover",
                 "year": YEAR,
-                "transaction_type": "transfer",
+                "transaction_type": "pretax_rollover",
                 "amount": "4000",
                 "source_account_id": "traditional-a",
                 "destination_account_id": "traditional-b",

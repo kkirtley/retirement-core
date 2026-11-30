@@ -71,7 +71,7 @@ def apply_transaction(
             spendable_income = amount
             federal_income_tax_withholding = transaction.federal_income_tax_withholding
             state_income_tax_withholding = transaction.state_income_tax_withholding
-        case TransactionType.SPENDING:
+        case TransactionType.SPENDING | TransactionType.DEBT_PAYMENT:
             _require_absent(destination, "Spending cannot have a destination account")
             source = _require_type(source, {AccountType.CASH}, "Spending source must be cash")
             debit(source)
@@ -83,6 +83,8 @@ def apply_transaction(
                 destination, "Contribution requires a destination account"
             )
             _require_distinct(source, destination)
+            if destination.account_type is AccountType.CASH:
+                raise ValueError("Cash-to-cash movement is a transfer, not a contribution")
             debit(source)
             credit(destination)
             activity[source.id].withdrawals += amount
@@ -90,6 +92,8 @@ def apply_transaction(
             contribution = amount
         case TransactionType.WITHDRAWAL:
             source = _require_present(source, "Withdrawal requires a source account")
+            if source.account_type is AccountType.CASH:
+                raise ValueError("Cash-to-cash movement is a transfer, not a withdrawal")
             destination = _require_type(
                 destination, {AccountType.CASH}, "Withdrawal destination must be cash"
             )
@@ -103,6 +107,31 @@ def apply_transaction(
             source = _require_present(source, "Transfer requires a source account")
             destination = _require_present(destination, "Transfer requires a destination account")
             _require_distinct(source, destination)
+            liquid_types = {AccountType.CASH, AccountType.TAXABLE}
+            if (
+                source.account_type not in liquid_types
+                or destination.account_type not in liquid_types
+            ):
+                raise ValueError(
+                    "Generic transfers require cash or taxable accounts; "
+                    "use a typed transaction for retirement or HSA accounts"
+                )
+            debit(source)
+            credit(destination)
+            activity[source.id].transfers_out += amount
+            activity[destination.id].transfers_in += amount
+        case TransactionType.PRETAX_ROLLOVER:
+            source = _require_type(
+                source, _TRADITIONAL_TYPES, "Rollover source must be Traditional"
+            )
+            destination = _require_type(
+                destination,
+                {AccountType.TRADITIONAL_IRA},
+                "Rollover destination must be a Traditional IRA",
+            )
+            _require_distinct(source, destination)
+            if source.owner_id != destination.owner_id:
+                raise ValueError("Pretax rollover accounts must have the same owner")
             debit(source)
             credit(destination)
             activity[source.id].transfers_out += amount
@@ -114,6 +143,7 @@ def apply_transaction(
             destination = _require_type(
                 destination, _ROTH_TYPES, "Roth conversion destination must be Roth"
             )
+            validate_conversion_accounts(source, destination)
             debit(source)
             credit(destination)
             activity[source.id].withdrawals += amount
@@ -209,8 +239,10 @@ def apply_transaction(
     return TransactionLedgerEntry(
         transaction_id=transaction.id,
         year=transaction.year,
+        posting_date=transaction.posting_date,
         transaction_type=transaction.transaction_type,
         amount=amount,
+        debt_payment=transaction.debt_payment,
         source_account_id=transaction.source_account_id,
         destination_account_id=transaction.destination_account_id,
         charitable_method=charitable_method,
@@ -237,6 +269,19 @@ def apply_transaction(
         rmd_obligation_group_id=transaction.rmd_obligation_group_id,
         rmd_obligation_group_type=transaction.rmd_obligation_group_type,
     )
+
+
+def validate_conversion_accounts(source: AccountInput, destination: AccountInput) -> None:
+    if source.account_type not in _TRADITIONAL_TYPES or destination.account_type not in _ROTH_TYPES:
+        raise ValueError("Roth conversion requires a Traditional source and Roth destination")
+    _require_distinct(source, destination)
+    if source.owner_id != destination.owner_id:
+        raise ValueError("Roth conversion accounts must have the same owner")
+    if (
+        destination.account_type is AccountType.ROTH_401K
+        and source.account_type is not AccountType.TRADITIONAL_401K
+    ):
+        raise ValueError("A Roth 401(k) destination requires a Traditional 401(k) source")
 
 
 def _account(

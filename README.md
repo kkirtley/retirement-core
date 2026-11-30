@@ -43,9 +43,9 @@ fail-closed federal rules, multi-year Social Security, IRA QCD/RMDs, separate
 Traditional 401(k) RMD distributions, 2026 Missouri retirement-income tax within its
 documented scope, and Medicare Part B, Part D, and IRMAA cash-flow integration.
 
-Medicare/IRMAA uses premium-year datasets and a two-year MAGI lookback. Federal and
-Missouri tax calculations require an explicit matching dataset; real tax data is
-currently available only for 2026. Traditional 401(k) RMDs intentionally fail closed
+Medicare/IRMAA uses premium-year datasets and a two-year MAGI lookback. Federal
+ordinary-income rules cover 2026 and 2027 MFJ; the 2026 Missouri dataset is provisional.
+Other tax or premium years need an explicit matching dataset. Traditional 401(k) RMDs intentionally fail closed
 for Missouri until a versioned Missouri classification is added.
 
 The account-growth convention is full configured annual return for complete calendar
@@ -57,6 +57,10 @@ Medicare costs.
 Not yet implemented: self-employment/payroll/QBI mechanics, survivor or spousal
 Social Security switching, Roth-conversion optimization, first-RMD deferral,
 stochastic/Monte Carlo modeling, frontend applications, and reporting exports.
+
+The [calculator API guide](docs/calculators.md) explains the standalone endpoints,
+composition, supported inputs, and known limits. These are limited-scope calculations,
+not decision-grade lifetime projections.
 
 ## Quick start
 
@@ -70,6 +74,9 @@ docker compose up --build
 
 ## Local development
 
+Activate the virtual environment before running `make`; a Git worktree does not
+inherit the virtual environment of another checkout. With Python 3.14 on PATH:
+
 ```bash
 python -m venv .venv
 source .venv/bin/activate  # Windows: .venv\Scripts\activate
@@ -77,6 +84,21 @@ pip install -e ".[dev]"
 alembic upgrade head
 uvicorn retirement_core.api.app:create_app --factory --reload
 ```
+
+On Windows PowerShell, the equivalent commands without activation are:
+
+```powershell
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -e '.[dev]'
+.venv\Scripts\python.exe -m ruff format --check .
+.venv\Scripts\python.exe -m ruff check .
+.venv\Scripts\python.exe -m mypy src
+.venv\Scripts\python.exe -m pytest --cov=retirement_core
+```
+
+For a smoke test, POST [baseline_plan.json](examples/baseline_plan.json) to
+`/api/v1/runs`. [unsupported_tax_year.json](examples/unsupported_tax_year.json)
+should return HTTP 422 with `missing_federal_rules` for 2033.
 
 ## Tests
 

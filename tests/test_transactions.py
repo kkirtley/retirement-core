@@ -83,6 +83,8 @@ def _account_balances(result: ProjectionResult) -> dict[str, Decimal]:
                 income=[
                     {
                         "id": "pension",
+                        "taxable_federal": False,
+                        "taxable_state": False,
                         "annual_amount": "1000",
                         "start_date": "2030-01-01",
                         "end_date": None,
@@ -151,6 +153,8 @@ def _account_balances(result: ProjectionResult) -> dict[str, Decimal]:
                 income=[
                     {
                         "id": "income",
+                        "taxable_federal": False,
+                        "taxable_state": False,
                         "annual_amount": "1000",
                         "start_date": "2030-01-01",
                         "end_date": None,
@@ -169,6 +173,8 @@ def _account_balances(result: ProjectionResult) -> dict[str, Decimal]:
                 income=[
                     {
                         "id": "income",
+                        "taxable_federal": False,
+                        "taxable_state": False,
                         "annual_amount": "100",
                         "start_date": "2030-01-01",
                         "end_date": None,
@@ -261,6 +267,29 @@ def test_internal_transfer_nets_to_zero_for_household() -> None:
     result = run_projection(request)
     assert sum(_account_balances(result).values()) == Decimal("600")
     assert result.annual_household[0].cash_surplus == 0
+
+
+@pytest.mark.parametrize(
+    ("kind", "message"), [("transfer", "Generic transfers"), ("roth_conversion", "same owner")]
+)
+def test_cross_owner_retirement_movement_cannot_be_posted(kind: str, message: str) -> None:
+    roth = _account("roth", "roth_ira", "0")
+    roth["owner_id"] = "other-owner"
+    request = _request(
+        accounts=[_account("ira", "traditional_ira", "50000"), roth],
+        transactions=[
+            _transaction(
+                "move",
+                kind,
+                "40000",
+                source="ira",
+                destination="roth",
+                taxable_amount="0" if kind == "roth_conversion" else None,
+            )
+        ],
+    )
+    with pytest.raises(ValueError, match=message):
+        run_projection(request)
 
 
 def test_growth_is_applied_before_transactions() -> None:

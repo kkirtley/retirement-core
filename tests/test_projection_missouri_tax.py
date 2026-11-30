@@ -86,6 +86,7 @@ def request(
                 "owner_id": "joan",
                 "benefit_subtype": "retirement",
                 "claim_date": "2026-01-01",
+                "receipt_lag_months": 0,
                 "monthly_benefit": "2000",
                 "destination_account_id": "cash",
             }
@@ -163,7 +164,7 @@ def request(
             {
                 "id": "pretax-rollover",
                 "year": 2026,
-                "transaction_type": "transfer",
+                "transaction_type": "pretax_rollover",
                 "amount": "10000",
                 "source_account_id": "pretax-one",
                 "destination_account_id": "pretax-two",

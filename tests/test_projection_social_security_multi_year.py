@@ -73,6 +73,7 @@ def _benefit(
         "id": source_id,
         "owner_id": owner_id,
         "claim_date": claim_date,
+        "receipt_lag_months": 0,
         "monthly_benefit": monthly_benefit,
         "annual_cola": cola,
         "destination_account_id": "cash",

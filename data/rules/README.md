@@ -5,8 +5,9 @@ Each dataset records its ID, type, jurisdiction, applicable year, version, legal
 status, values, source provenance, and any projection assumptions.
 
 RMD/QCD datasets use `effective_from` and `effective_to`. Projections select the latest
-applicable version for each year, so an open-ended dataset remains usable without a
-duplicate file for every future calendar year.
+applicable version for each year for durable rules. QCD exclusion limits are
+explicit for 2026 and 2027; an open-ended effective window never extrapolates an
+annual cap. A gift that requires a missing year's cap fails closed.
 
 The 2026 Missouri dataset is projected. Its rate component uses Missouri DOR's official
 2026 withholding formula as a retirement-planning estimate, not a final MO-1040 chart.
@@ -17,7 +18,12 @@ taxable portion enters Missouri AGI but is excluded from the private-retirement
 subtraction under the rollover rule in RSMo 143.124. Review this classification if
 Missouri DOR publishes conversion-specific guidance.
 
-The 2026 federal-tax dataset contains verified married-filing-jointly standard-deduction
-and ordinary-income bracket values from IRS Revenue Procedure 2025-32, plus Social
+The 2026 and 2027 federal-tax datasets contain verified married-filing-jointly standard-deduction
+and ordinary-income bracket values from IRS Revenue Procedures 2025-32 and 2026-35, plus Social
 Security taxation thresholds and rates from 26 U.S.C. Section 86. Other filing statuses
 and federal-tax features are not yet implemented.
+
+Medicare premium years 2026 and 2027 contain the published full Part B premium
+and Part B/Part D IRMAA tables for single and joint filers. Part D plan premiums
+are supplied by the caller. The rule tables do not model the separate-return
+living-arrangement rules, immunosuppressive-only coverage, or an IRMAA appeal.

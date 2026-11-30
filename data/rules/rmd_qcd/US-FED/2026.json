@@ -1,11 +1,11 @@
 {
-  "dataset_id": "US-FED-RMD-QCD-2026-v1",
+  "dataset_id": "US-FED-RMD-QCD-2026-v2",
   "dataset_type": "rmd_qcd",
   "jurisdiction": "US-FED",
   "tax_year": 2026,
   "effective_from": "2026-01-01",
   "effective_to": null,
-  "version": "1",
+  "version": "2",
   "status": "enacted",
   "values": {
     "rmd_start_age_schedule": [
@@ -16,6 +16,7 @@
     ],
     "qcd_eligibility_age": {"years": 70, "months": 6},
     "statutory_qcd_maximum_per_owner": "111000.00",
+    "additional_annual_qcd_limits": {"2027": "114000.00"},
     "uniform_lifetime_table": {
       "72": "27.4", "73": "26.5", "74": "25.5", "75": "24.6", "76": "23.7",
       "77": "22.9", "78": "22.0", "79": "21.1", "80": "20.2", "81": "19.4",
@@ -64,6 +65,12 @@
     "retrieved_at": "2026-07-12",
     "effective_date": "2026-01-01",
     "additional_sources": [
+      {
+        "publisher": "Internal Revenue Service",
+        "source_title": "IRS Notice 2026-66",
+        "source_url": "https://www.irs.gov/pub/irs-drop/n-26-66.pdf",
+        "source_reference": "2027 qualified charitable distribution exclusion limit"
+      },
       {
         "publisher": "Internal Revenue Service",
         "source_title": "Internal Revenue Bulletin 2026-06",

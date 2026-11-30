@@ -3,8 +3,8 @@
     "schema_version": "1.0",
     "household_name": "Example Household",
     "filing_status": "married_filing_jointly",
-    "start_date": "2033-01-01",
-    "end_date": "2035-12-31",
+    "start_date": "2026-01-01",
+    "end_date": "2026-12-31",
     "people": [
       {"id": "person_a", "name": "Person A", "date_of_birth": "1967-01-01", "retirement_date": "2033-01-01"},
       {"id": "person_b", "name": "Person B", "date_of_birth": "1967-02-01", "retirement_date": "2032-01-01"}
@@ -15,17 +15,9 @@
     ],
     "social_security": [],
     "income": [
-      {"id": "pension", "owner_id": "person_b", "annual_amount": "5000.00", "start_date": "2033-01-01", "end_date": null, "destination_account_id": "household_cash", "taxable_federal": true, "taxable_state": true}
+      {"id": "pension", "income_type": "pension", "owner_id": "person_b", "annual_amount": "50000.00", "start_date": "2026-01-01", "end_date": null, "destination_account_id": "household_cash", "taxable_federal": true, "taxable_state": true}
     ],
-    "giving_policy": {
-      "target_rate_after_tax_income": "0.10",
-      "qcd_policy": {
-        "enabled": true,
-        "annual_qcd_floor": "15000.00",
-        "target_mode": "max_of_floor_and_household_rmd",
-        "allocation_method": "proportional_to_owner_rmd"
-      }
-    },
+    "federal_tax_payment_account_id": "household_cash",
     "metadata": {}
   },
   "options": {"reporting_frequency": "annual", "persist_results": false, "scenario_id": "baseline"}

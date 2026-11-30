@@ -59,6 +59,27 @@ def test_2026_mfj_ordinary_income_tax(
     )
 
 
+@pytest.mark.parametrize(
+    ("threshold", "tax", "next_rate"),
+    [
+        (25600, "2560", "0.12"),
+        (104050, "11974", "0.22"),
+        (218250, "37098", "0.24"),
+        (416650, "84714", "0.32"),
+        (529100, "120698", "0.35"),
+        (793650, "213290.50", "0.37"),
+    ],
+)
+def test_2027_mfj_bracket_base_matches_irs(threshold: int, tax: str, next_rate: str) -> None:
+    dataset = JsonRuleDatasetProvider(Path("data/rules")).get_dataset("federal_tax", "US-FED", 2027)
+    rules = FederalTaxRules.from_dataset(dataset, FilingStatus.MARRIED_FILING_JOINTLY)
+    gross = Decimal(threshold) + Decimal("33200")
+    assert calculate_federal_income_tax(gross, rules).total_federal_tax == Decimal(tax)
+    assert calculate_federal_income_tax(gross + 100, rules).total_federal_tax == Decimal(
+        tax
+    ) + 100 * Decimal(next_rate)
+
+
 def test_2026_rules_include_authoritative_provenance(
     federal_tax_rules: FederalTaxRules,
 ) -> None:

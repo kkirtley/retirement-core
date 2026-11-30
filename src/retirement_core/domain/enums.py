@@ -99,9 +99,11 @@ class RmdObligationGroupType(StrEnum):
 class TransactionType(StrEnum):
     INCOME = "income"
     SPENDING = "spending"
+    DEBT_PAYMENT = "debt_payment"
     CONTRIBUTION = "contribution"
     WITHDRAWAL = "withdrawal"
     TRANSFER = "transfer"
+    PRETAX_ROLLOVER = "pretax_rollover"
     ROTH_CONVERSION = "roth_conversion"
     CHARITABLE_GIVING = "charitable_giving"
     FEDERAL_TAX_PAYMENT = "federal_tax_payment"

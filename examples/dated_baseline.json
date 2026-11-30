@@ -1,0 +1,23 @@
+{
+  "plan": {
+    "household_name": "Synthetic dated ledger",
+    "filing_status": "married_filing_jointly",
+    "start_date": "2026-01-01",
+    "end_date": "2026-12-31",
+    "people": [{"id": "owner", "name": "Example", "date_of_birth": "1967-01-01"}],
+    "accounts": [{"id": "cash", "owner_id": "owner", "account_type": "cash", "starting_balance": "100"}],
+    "income": [{
+      "id": "pension", "income_type": "pension", "owner_id": "owner", "annual_amount": "6000",
+      "start_date": "2026-01-01", "destination_account_id": "cash",
+      "dated_receipts": [
+        {"receipt_date": "2026-02-01", "spendable_cash": "3000", "taxable_amount": "3000"},
+        {"receipt_date": "2026-08-01", "spendable_cash": "3000", "taxable_amount": "3000"}
+      ]
+    }],
+    "transactions": [
+      {"id": "fall-spending", "year": 2026, "posting_date": "2026-09-01", "transaction_type": "spending", "amount": "1500", "source_account_id": "cash"},
+      {"id": "spring-spending", "year": 2026, "posting_date": "2026-03-01", "transaction_type": "spending", "amount": "2000", "source_account_id": "cash"}
+    ]
+  },
+  "options": {"scenario_id": "baseline", "transaction_timing": "dated", "persist_results": false}
+}

@@ -5,6 +5,7 @@ from typing import Annotated, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from retirement_core.domain.enums import AccountType, RmdObligationGroupType
+from retirement_core.domain.errors import CalculationInputError
 from retirement_core.rules.models import Provenance, RuleDataset
 
 NonNegativeDecimal = Annotated[Decimal, Field(ge=0)]
@@ -54,6 +55,7 @@ class RmdQcdDatasetValues(BaseModel):
     rmd_start_age_schedule: tuple[RmdStartAgeRule, ...]
     qcd_eligibility_age: AgeThreshold
     statutory_qcd_maximum_per_owner: NonNegativeDecimal
+    additional_annual_qcd_limits: dict[int, NonNegativeDecimal] = Field(default_factory=dict)
     uniform_lifetime_table: dict[int, NonNegativeDecimal]
     account_eligibility: RmdQcdAccountEligibilityRules
     tax_treatment: RmdQcdTaxTreatmentRules
@@ -65,6 +67,17 @@ class RmdQcdRules(RmdQcdDatasetValues):
     effective_from: date
     effective_to: date | None
     provenance: Provenance
+
+    def qcd_limit_for_year(self, year: int) -> Decimal:
+        if year == self.tax_year:
+            return self.statutory_qcd_maximum_per_owner
+        if year in self.additional_annual_qcd_limits:
+            return self.additional_annual_qcd_limits[year]
+        raise CalculationInputError(
+            "missing_qcd_limit",
+            f"No explicit annual QCD exclusion limit for tax year {year}",
+            year=year,
+        )
 
     @classmethod
     def from_dataset(cls, dataset: RuleDataset) -> Self:

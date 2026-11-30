@@ -1,10 +1,11 @@
-from calendar import isleap
+from calendar import isleap, monthrange
 from collections.abc import Sequence
-from datetime import date, timedelta
+from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
 
 from retirement_core import __version__
+from retirement_core.domain.debt import AnnualDebtResult
 from retirement_core.domain.enums import (
     AccountType,
     CharitableGivingMethod,
@@ -19,6 +20,7 @@ from retirement_core.domain.enums import (
     TaxableRmdAllocationMethod,
     TransactionType,
 )
+from retirement_core.domain.errors import CalculationInputError
 from retirement_core.domain.medicare import (
     AnnualIrmaaResult,
     IrmaaTaxRecordInput,
@@ -35,7 +37,6 @@ from retirement_core.domain.models import (
     AnnualSocialSecurityBenefit,
     AnnualTransactionInput,
     FederalIncomeTaxResult,
-    IncomeInput,
     MissouriTaxResult,
     PlanInput,
     ProjectionRequest,
@@ -46,6 +47,7 @@ from retirement_core.domain.models import (
     TransactionLedgerEntry,
 )
 from retirement_core.domain.tax import AnnualFederalAgiResult
+from retirement_core.engine.debt import reconcile_debt_payments
 from retirement_core.engine.federal_agi import (
     build_annual_federal_agi,
     supported_federal_ordinary_income,
@@ -57,12 +59,18 @@ from retirement_core.engine.ledger import (
     calculate_growth,
     reconcile_account,
     reconcile_household_cash,
+    reconcile_postings,
+    reconcile_rmd_postings,
+    reconcile_tax_settlement,
 )
 from retirement_core.engine.medicare_irmaa import (
     calculate_annual_irmaa,
     irmaa_tax_record_from_annual_agi,
+    medicare_charge_dates,
+    validate_medicare_billing_dates,
 )
 from retirement_core.engine.missouri_tax import MissouriOwnerIncome, calculate_missouri_income_tax
+from retirement_core.engine.opening import reconcile_opening
 from retirement_core.engine.rmd_qcd import (
     AccountRmdResult,
     RmdAccountInput,
@@ -71,6 +79,8 @@ from retirement_core.engine.rmd_qcd import (
     calculate_rmd,
     calculate_rmd_obligations,
 )
+from retirement_core.engine.rmd_ytd import YtdRmdPayment, reconcile_ytd_rmd
+from retirement_core.engine.social_security import SocialSecurityReceipt, social_security_receipts
 from retirement_core.engine.social_security_tax import calculate_taxable_social_security
 from retirement_core.engine.transactions import AccountActivity, apply_transaction
 from retirement_core.rules.missouri_tax import MissouriTaxRules
@@ -90,13 +100,72 @@ def run_projection(
     federal_tax_rules_by_year: dict[int, FederalTaxRules] | None = None,
 ) -> ProjectionResult:
     plan = request.plan
+    dated = request.options.transaction_timing == "dated"
+    if dated and plan.medicare is not None:
+        enrolled = {
+            member.owner_id
+            for member in plan.medicare.people
+            if _is_enrolled_for_medicare(member, plan.end_date)
+        }
+        missing_gross_basis = tuple(
+            f"social-security:{item.id}"
+            for item in plan.social_security
+            if item.owner_id in enrolled
+            and item.claim_date <= plan.end_date
+            and item.monthly_benefit > 0
+            and item.benefit_basis != "gross"
+        )
+        if missing_gross_basis:
+            raise CalculationInputError(
+                "social_security_gross_basis_required",
+                "Confirm benefit_basis=gross before modeling Social Security with Medicare; "
+                "do not enter a net bank deposit",
+                source_ids=missing_gross_basis,
+            )
+    _validate_medicare_billing(plan, dated)
+    if plan.debts and not dated:
+        raise ValueError("Debt ledgers require dated transaction timing")
+    if (
+        plan.opening_history is not None
+        and plan.opening_history.income_tax_by_source
+        and (not dated or plan.start_date == date(plan.start_date.year, 1, 1))
+    ):
+        raise ValueError("Opening income tax records require a partial first year in dated mode")
+    if not dated and (
+        any(item.posting_date is not None for item in plan.transactions)
+        or any(income.dated_receipts for income in plan.income)
+    ):
+        raise ValueError("Dated inputs require transaction_timing=dated")
+    if dated and any(
+        item.posting_date is None or not plan.start_date <= item.posting_date <= plan.end_date
+        for item in plan.transactions
+    ):
+        raise ValueError("Each declared transaction needs a posting_date within the plan period")
+    if dated and any(
+        not plan.start_date <= receipt.receipt_date <= plan.end_date
+        for income in plan.income
+        for receipt in income.dated_receipts
+    ):
+        raise ValueError("Each dated income receipt must be within the plan period")
+    if plan.state_residency is not None and plan.state_residency.state_code != "MO":
+        raise CalculationInputError(
+            "unsupported_state_tax",
+            f"State tax is unsupported for {plan.state_residency.state_code}",
+        )
     accounts = {account.id: account for account in plan.accounts}
     if len(accounts) != len(plan.accounts):
         raise ValueError("Account IDs must be unique")
 
     balances = {account.id: account.starting_balance for account in plan.accounts}
+    opening_reconciliation = (
+        reconcile_opening(plan.start_date, balances, plan.opening_history)
+        if plan.opening_history is not None
+        else None
+    )
     annual_accounts: list[AnnualAccountResult] = []
     annual_household: list[AnnualHouseholdResult] = []
+    annual_debts: list[AnnualDebtResult] = []
+    debt_balances = {item.id: item.starting_principal for item in plan.debts}
     ledger_entries: list[TransactionLedgerEntry] = []
     rmd_qcd_rules_by_year = rmd_qcd_rules_by_year or {}
     missouri_tax_rules_by_year = missouri_tax_rules_by_year or {}
@@ -133,7 +202,16 @@ def run_projection(
                         f"W-2 source {income.income_id} requires payroll tax bases for {year} "
                         "when self-employment income is active"
                     )
-            raise ValueError("self-employment tax projection integration is not implemented")
+            raise CalculationInputError(
+                "self_employment_not_integrated",
+                "self-employment tax projection integration is not implemented",
+                year=year,
+                source_ids=tuple(
+                    f"income:{item.income_id}"
+                    for item in resolved
+                    if item.income_type is IncomeType.SELF_EMPLOYMENT_NET_INCOME
+                ),
+            )
 
     for year in range(first_year, last_year + 1):
         beginning_balances = balances.copy()
@@ -161,8 +239,8 @@ def run_projection(
         plan_transactions = [
             transaction for transaction in plan.transactions if transaction.year == year
         ]
-        if year == 2026:
-            _validate_2026_transaction_tax_treatment(plan_transactions, accounts)
+        if year in federal_tax_rules_by_year:
+            _validate_transaction_tax_treatment(year, plan_transactions, accounts)
 
         resolved_income = _resolve_annual_income(request, year)
         _raise_if_unsupported_federal_processing(
@@ -180,6 +258,44 @@ def run_projection(
 
         rmd_qcd_result: AnnualRmdQcdResult | None = None
         year_entries: list[TransactionLedgerEntry] = []
+        historical_tax_entries: list[TransactionLedgerEntry] = []
+        social_security_benefits, social_security_transactions = _social_security_transactions(
+            request, year
+        )
+        scheduled_income = (
+            _dated_income_transactions(plan, year, resolved_income)
+            if dated
+            else _income_transactions(resolved_income)
+        )
+        irmaa_result = _calculate_annual_medicare(
+            request,
+            year,
+            completed_irmaa_tax_records,
+            medicare_irmaa_rules_by_year.get(year),
+        )
+        premiums = _medicare_transactions(request, year, irmaa_result) if irmaa_result else []
+        pending = (
+            scheduled_income
+            + social_security_transactions
+            + (premiums if dated else [])
+            + plan_transactions
+        )
+        early: list[AnnualTransactionInput] = []
+        if dated:
+            # Stable ties: income, Social Security, Medicare, then declared user order.
+            pending.sort(key=lambda item: item.posting_date or growth_period_end)
+            early = [
+                item
+                for item in pending
+                if (item.posting_date or growth_period_end) < growth_period_end
+            ]
+            pending = pending[len(early) :]
+        rmd_rules = rmd_qcd_rules_by_year.get(year)
+        if early and rmd_rules is not None:
+            _reject_early_pretax_movements(
+                early, plan, accounts, beginning_balances, year, rmd_rules
+            )
+        year_entries.extend(_post_transactions(early, accounts, balances, activity, plan))
         if _requires_rmd_qcd(plan.people, plan.accounts):
             try:
                 rmd_qcd_rules = rmd_qcd_rules_by_year[year]
@@ -187,35 +303,30 @@ def run_projection(
                 raise ValueError(
                     f"No applicable RMD/QCD rule dataset exists for projection year {year}"
                 ) from error
-            _fail_for_partial_first_year_rmd(request, year, rmd_qcd_rules)
-            rmd_qcd_result, generated_entries = _apply_annual_rmd_qcd(
+            history = plan.opening_history
+            ytd = (
+                year == plan.start_date.year
+                and history is not None
+                and history.fully_taxable_ira_rmd_posting_ids is not None
+            )
+            if not ytd:
+                _fail_for_partial_first_year_rmd(request, year, rmd_qcd_rules)
+            rmd_qcd_result, generated_entries, historical_tax_entries = _apply_annual_rmd_qcd(
                 request,
                 year,
-                beginning_balances,
+                history.prior_year_end_balances
+                if ytd and history is not None
+                else beginning_balances,
                 accounts,
                 balances,
                 activity,
                 rmd_qcd_rules,
+                audit_ytd=ytd,
             )
+            reconcile_rmd_postings(rmd_qcd_result, generated_entries, accounts)
             year_entries.extend(generated_entries)
-            ledger_entries.extend(generated_entries)
-
-        social_security_benefits, social_security_transactions = _social_security_transactions(
-            request, year
-        )
-        annual_transactions = _income_transactions(resolved_income)
-        annual_transactions.extend(social_security_transactions)
-        annual_transactions.extend(plan_transactions)
-        for transaction in annual_transactions:
-            entry = apply_transaction(
-                transaction,
-                accounts,
-                balances,
-                activity,
-                allow_negative_cash_balance=plan.allow_negative_cash_balance,
-            )
-            year_entries.append(entry)
-            ledger_entries.append(entry)
+        year_entries.extend(_post_transactions(pending, accounts, balances, activity, plan))
+        tax_entries = historical_tax_entries + year_entries
 
         _raise_if_unsupported_federal_processing(
             year,
@@ -225,7 +336,7 @@ def run_projection(
                 plan_transactions,
                 resolved_income,
                 social_security_benefits,
-                year_entries,
+                tax_entries,
             ),
             federal_tax_rules_by_year,
         )
@@ -235,7 +346,7 @@ def run_projection(
                 request,
                 year,
                 plan_transactions,
-                year_entries,
+                tax_entries,
                 resolved_income,
                 social_security_benefits,
                 federal_tax_rules_by_year.get(year),
@@ -272,6 +383,17 @@ def run_projection(
         missouri_withholding = sum(
             (income.state_income_tax_withholding for income in resolved_income), Decimal("0")
         )
+        if missouri_withholding > 0 and missouri_tax_result is None:
+            raise CalculationInputError(
+                "state_withholding_without_liability",
+                "State withholding cannot be settled without a state tax calculation",
+                year=year,
+                source_ids=tuple(
+                    f"income:{item.income_id}"
+                    for item in resolved_income
+                    if item.state_income_tax_withholding > 0
+                ),
+            )
         federal_liability = (
             federal_tax_liability_result.gross_federal_tax_liability
             if federal_tax_liability_result is not None
@@ -286,7 +408,7 @@ def run_projection(
             payment_account_id = plan.federal_tax_payment_account_id
             if payment_account_id is None:
                 raise ValueError(
-                    "A federal_tax_payment_account_id is required for 2026 tax settlement"
+                    f"A federal_tax_payment_account_id is required for {year} tax settlement"
                 )
             tax_payment = AnnualTransactionInput(
                 id=f"federal-tax:{year}",
@@ -308,7 +430,6 @@ def run_projection(
                 allow_negative_cash_balance=plan.allow_negative_cash_balance,
             )
             year_entries.append(entry)
-            ledger_entries.append(entry)
         if missouri_settlement != 0:
             payment_account_id = plan.missouri_tax_payment_account_id
             if payment_account_id is None:
@@ -333,25 +454,15 @@ def run_projection(
                 allow_negative_cash_balance=plan.allow_negative_cash_balance,
             )
             year_entries.append(entry)
-            ledger_entries.append(entry)
 
-        irmaa_result = _calculate_annual_medicare(
-            request,
-            year,
-            completed_irmaa_tax_records,
-            medicare_irmaa_rules_by_year.get(year),
+        if not dated:
+            year_entries.extend(_post_transactions(premiums, accounts, balances, activity, plan))
+        ledger_entries.extend(
+            entry.model_copy(update={"posting_date": growth_period_end})
+            if dated and entry.posting_date is None
+            else entry
+            for entry in year_entries
         )
-        if irmaa_result is not None:
-            medicare_entries = _apply_medicare_payments(
-                request,
-                year,
-                accounts,
-                balances,
-                activity,
-                irmaa_result,
-            )
-            year_entries.extend(medicare_entries)
-            ledger_entries.extend(medicare_entries)
 
         for account_id in accounts:
             account_activity = activity[account_id]
@@ -410,6 +521,16 @@ def run_projection(
             missouri_tax_refunds=missouri_tax_refund,
             medicare_costs=medicare_costs,
         )
+        reconcile_postings(
+            accounts, beginning_balances, growth_by_account, balances, year_entries, cash_surplus
+        )
+        annual_debts.extend(reconcile_debt_payments(year, debt_balances, year_entries))
+        reconcile_tax_settlement(
+            federal_liability, federal_withholding, federal_tax, federal_tax_refund
+        )
+        reconcile_tax_settlement(
+            missouri_liability, missouri_withholding, missouri_tax, missouri_tax_refund
+        )
 
         total_taxes = federal_tax + missouri_tax
         after_tax = spendable_income - total_taxes + federal_tax_refund + missouri_tax_refund
@@ -452,7 +573,11 @@ def run_projection(
 
     provenance = {
         "rules_mode": "external_versioned_datasets",
-        "transaction_timing": "beginning_balance_growth_then_transactions_then_tax",
+        "transaction_timing": (
+            "opening_growth_then_dated_postings_then_cutoff_settlement"
+            if dated
+            else "beginning_balance_growth_then_transactions_then_tax"
+        ),
         "starting_balance_timing": "account starting balances are measured as of plan.start_date",
         "growth_timing": "growth is applied before generated and declared annual transactions",
         "growth_proration": (
@@ -477,16 +602,19 @@ def run_projection(
         engine_version=__version__,
         plan_schema_version=plan.schema_version,
         scenario_id=request.options.scenario_id,
+        opening_reconciliation=opening_reconciliation,
         annual_accounts=annual_accounts,
         annual_household=annual_household,
+        annual_debts=tuple(annual_debts),
         transactions=ledger_entries,
         warnings=[
+            "Limited-scope projection: not a decision-grade household retirement forecast.",
             "Federal tax and AGI processing is supported only for years with an explicit "
             "versioned dataset and fails closed when a required year is missing. "
             "Missouri tax uses a projected 2026 return rate based on the official withholding "
             "formula. Medicare/IRMAA cash-flow integration excludes appeals, hold-harmless, "
             "late-enrollment penalties, Extra Help, survivor behavior, and automatic enrollment "
-            "inference. Other-state tax, inherited-IRA, and survivor engines are not implemented."
+            "inference. Other-state tax, inherited-IRA, and survivor engines are not implemented.",
         ],
         provenance=provenance,
     )
@@ -552,7 +680,8 @@ def _calculate_annual_medicare(
     medicare = request.plan.medicare
     if medicare is None:
         return None
-    if not any(_is_enrolled_for_medicare(person, year) for person in medicare.people):
+    start, end, _ = _growth_period(request.plan, year)
+    if not any(_is_enrolled_for_medicare(person, end) for person in medicare.people):
         return None
     if rules is None:
         raise ValueError(f"No applicable Medicare/IRMAA rule dataset exists for {year}")
@@ -564,59 +693,94 @@ def _calculate_annual_medicare(
         medicare.people,
         completed_irmaa_tax_records,
         historical,
+        period_start=start,
+        period_end=end,
     )
 
 
-def _is_enrolled_for_medicare(person: MedicarePersonInput, year: int) -> bool:
-    return (
-        person.part_b_enrollment_date is not None and person.part_b_enrollment_date.year <= year
-    ) or (person.part_d_enrollment_date is not None and person.part_d_enrollment_date.year <= year)
+def _is_enrolled_for_medicare(person: MedicarePersonInput, end: date) -> bool:
+    return (person.part_b_enrollment_date is not None and person.part_b_enrollment_date <= end) or (
+        person.part_d_enrollment_date is not None and person.part_d_enrollment_date <= end
+    )
 
 
-def _apply_medicare_payments(
+def _validate_medicare_billing(plan: PlanInput, dated: bool) -> None:
+    medicare = plan.medicare
+    if medicare is None or not medicare.billing_dates_by_owner:
+        return
+    if not dated:
+        raise ValueError("Medicare billing dates require dated transaction timing")
+    for member in medicare.people:
+        schedule = medicare.billing_dates_by_owner.get(member.owner_id)
+        if schedule is None:
+            continue
+        for enrollment, years in (
+            (member.part_b_enrollment_date, schedule.part_b_by_year),
+            (member.part_d_enrollment_date, schedule.part_d_by_year),
+        ):
+            for year, dates in years.items():
+                if not plan.start_date.year <= year <= plan.end_date.year:
+                    raise ValueError("Medicare billing schedule year is outside the projection")
+                start, end, _ = _growth_period(plan, year)
+                validate_medicare_billing_dates(enrollment, start, end, dates)
+
+
+def _medicare_transactions(
     request: ProjectionRequest,
     year: int,
-    accounts: dict[str, AccountInput],
-    balances: dict[str, Decimal],
-    activity: dict[str, AccountActivity],
     result: AnnualIrmaaResult,
-) -> list[TransactionLedgerEntry]:
+) -> list[AnnualTransactionInput]:
     medicare = request.plan.medicare
     if medicare is None:
         return []
-    entries: list[TransactionLedgerEntry] = []
+    transactions: list[AnnualTransactionInput] = []
+    enrollment = {person.owner_id: person for person in medicare.people}
+    start, end, _ = _growth_period(request.plan, year)
+    dated = request.options.transaction_timing == "dated"
     include_base = medicare.base_premium_mode is MedicareBasePremiumMode.MODELED_SEPARATELY
     for person in result.people:
+        member = enrollment[person.owner_id]
+        b = member.part_b_enrollment_date
+        d = member.part_d_enrollment_date
         parts = [
-            ("part-b-irmaa", person.annual_part_b_irmaa),
-            ("part-d-irmaa", person.annual_part_d_irmaa),
+            ("part-b-irmaa", b, person.part_b_irmaa_monthly, person.annual_part_b_irmaa),
+            ("part-d-irmaa", d, person.part_d_irmaa_monthly, person.annual_part_d_irmaa),
         ]
         if include_base:
             parts.extend(
                 [
-                    ("part-b-base", person.annual_part_b_base),
-                    ("part-d-plan", person.annual_part_d_plan),
+                    ("part-b-base", b, person.part_b_base_monthly, person.annual_part_b_base),
+                    ("part-d-plan", d, person.part_d_plan_monthly, person.annual_part_d_plan),
                 ]
             )
-        for label, amount in parts:
-            if amount == 0:
-                continue
-            transaction = AnnualTransactionInput(
-                id=f"medicare:{person.owner_id}:{label}:{year}",
-                year=year,
-                transaction_type=TransactionType.MEDICARE_PAYMENT,
-                amount=amount,
-                source_account_id=medicare.premium_payment_account_id,
+        for label, enrolled, monthly, annual in parts:
+            schedule = medicare.billing_dates_by_owner.get(person.owner_id)
+            dates = medicare_charge_dates(enrolled, start, end)
+            if schedule is not None:
+                by_year = (
+                    schedule.part_b_by_year
+                    if label.startswith("part-b")
+                    else schedule.part_d_by_year
+                )
+                dates = by_year.get(year, dates)
+            charges: tuple[tuple[date | None, Decimal], ...] = (
+                tuple((day, monthly) for day in dates) if dated else ((None, annual),)
             )
-            entry = apply_transaction(
-                transaction,
-                accounts,
-                balances,
-                activity,
-                allow_negative_cash_balance=request.plan.allow_negative_cash_balance,
+            if sum((amount for _, amount in charges), Decimal("0")) != annual:
+                raise ValueError("Medicare charges do not reconcile to the premium calculation")
+            transactions.extend(
+                AnnualTransactionInput(
+                    id=f"medicare:{person.owner_id}:{label}:{day or year}",
+                    year=year,
+                    posting_date=day,
+                    transaction_type=TransactionType.MEDICARE_PAYMENT,
+                    amount=amount,
+                    source_account_id=medicare.premium_payment_account_id,
+                )
+                for day, amount in charges
+                if amount > 0
             )
-            entries.append(entry)
-    return entries
+    return transactions
 
 
 def _apply_annual_rmd_qcd(
@@ -627,7 +791,9 @@ def _apply_annual_rmd_qcd(
     balances: dict[str, Decimal],
     activity: dict[str, AccountActivity],
     rules: RmdQcdRules,
-) -> tuple[AnnualRmdQcdResult, list[TransactionLedgerEntry]]:
+    *,
+    audit_ytd: bool = False,
+) -> tuple[AnnualRmdQcdResult, list[TransactionLedgerEntry], list[TransactionLedgerEntry]]:
     if not (
         rules.effective_from <= date(year, 12, 31)
         and (rules.effective_to is None or date(year, 12, 31) <= rules.effective_to)
@@ -649,8 +815,71 @@ def _apply_annual_rmd_qcd(
     )
     rmd = calculate_rmd(year, owner_inputs, account_inputs, rules)
     obligations = calculate_rmd_obligations(year, owner_inputs, account_inputs, rules)
+    ytd_paid: dict[str, Decimal] = {}
+    historical_tax_entries: list[TransactionLedgerEntry] = []
+    if audit_ytd:
+        plan = request.plan
+        history = plan.opening_history
+        if (
+            history is None
+            or request.options.transaction_timing != "dated"
+            or plan.start_date == date(year, 1, 1)
+            or plan.end_date < date(year, 12, 31)
+            or plan.state_residency is not None
+            or plan.social_security
+            or plan.giving_policy.qcd_policy.enabled
+            or any(a.account_type is AccountType.TRADITIONAL_401K for a in account_inputs)
+            or not rules.tax_treatment.gross_rmd_is_ordinary_income
+        ):
+            raise ValueError(
+                "YTD RMD forecast requires a partial first year, fully taxable IRAs, dated mode, "
+                "and no QCD, Social Security or state tax"
+            )
+        postings = {item.id: item for item in history.postings}
+        payments = []
+        for posting_id in history.fully_taxable_ira_rmd_posting_ids or ():
+            posting = postings.get(posting_id)
+            source = accounts.get(posting.source_account_id or "") if posting else None
+            destination = accounts.get(posting.destination_account_id or "") if posting else None
+            if (
+                posting is None
+                or source is None
+                or source.account_type is not AccountType.TRADITIONAL_IRA
+                or destination is None
+                or destination.account_type is not AccountType.CASH
+            ):
+                raise ValueError(
+                    "YTD RMD must reference a reconciled Traditional IRA to cash posting"
+                )
+            payment = YtdRmdPayment(
+                group_id=f"ira:{source.owner_id}", owner_id=source.owner_id, posting=posting
+            )
+            payments.append(payment)
+            historical_tax_entries.append(
+                TransactionLedgerEntry(
+                    transaction_id=posting.id,
+                    year=year,
+                    posting_date=posting.posting_date,
+                    is_opening_actual=True,
+                    transaction_type=TransactionType.RMD_DISTRIBUTION,
+                    amount=posting.amount,
+                    source_account_id=source.id,
+                    taxable_ordinary_income=posting.amount,
+                    rmd_obligation_group_id=payment.group_id,
+                )
+            )
+        ytd_paid = {
+            row.group_id: row.paid
+            for row in reconcile_ytd_rmd(obligations, plan.start_date, tuple(payments))
+        }
     qcd = calculate_qcd(
-        request.plan.giving_policy.qcd_policy, owner_inputs, account_inputs, rmd, rules
+        request.plan.giving_policy.qcd_policy,
+        owner_inputs,
+        account_inputs,
+        rmd,
+        rules,
+        distribution_date=min(request.plan.end_date, date(year, 12, 31)),
+        available_balances=balances,
     )
     entries: list[TransactionLedgerEntry] = []
     qcd_by_account: dict[str, Decimal] = {}
@@ -679,6 +908,21 @@ def _apply_annual_rmd_qcd(
             )
 
     qcd_by_owner = {item.owner_id: item for item in qcd.owners}
+    if audit_ytd:
+        qcd_by_owner = {
+            key: item.model_copy(
+                update={
+                    "remaining_taxable_rmd": max(
+                        Decimal("0"),
+                        item.remaining_taxable_rmd - ytd_paid.get(f"ira:{key}", Decimal("0")),
+                    )
+                }
+            )
+            for key, item in qcd_by_owner.items()
+        }
+    remaining_ira = sum(
+        (item.remaining_taxable_rmd for item in qcd_by_owner.values()), Decimal("0")
+    )
     taxable_by_group: dict[str, Decimal] = {}
     annual_owners: list[AnnualRmdOwnerResult] = []
     for owner_rmd in rmd.owners:
@@ -762,6 +1006,7 @@ def _apply_annual_rmd_qcd(
                 gross_rmd=owner_rmd.required_minimum_distribution,
                 qcd=owner_qcd.actual_qcd,
                 taxable_rmd=owner_qcd.remaining_taxable_rmd,
+                rmd_satisfied_by_qcd=owner_qcd.rmd_satisfied_by_qcd,
                 destination_account_id=(
                     destination_id if owner_qcd.remaining_taxable_rmd > 0 else None
                 ),
@@ -827,7 +1072,7 @@ def _apply_annual_rmd_qcd(
                 Decimal("0"),
             ),
             qcd=qcd.actual_qcd,
-            taxable_rmd=qcd.remaining_taxable_rmd
+            taxable_rmd=remaining_ira
             + sum(
                 (
                     taxable_by_group.get(item.group_id, Decimal("0"))
@@ -840,7 +1085,7 @@ def _apply_annual_rmd_qcd(
             owners=tuple(annual_owners),
             warnings=warnings,
             gross_ira_rmd=rmd.household_rmd,
-            taxable_ira_rmd=qcd.remaining_taxable_rmd,
+            taxable_ira_rmd=remaining_ira,
             gross_traditional_401k_rmd=sum(
                 (
                     item.required_amount
@@ -866,7 +1111,7 @@ def _apply_annual_rmd_qcd(
                 ),
                 Decimal("0"),
             ),
-            aggregate_taxable_rmd=qcd.remaining_taxable_rmd
+            aggregate_taxable_rmd=remaining_ira
             + sum(
                 (
                     taxable_by_group.get(item.group_id, Decimal("0"))
@@ -887,6 +1132,7 @@ def _apply_annual_rmd_qcd(
                     payment_deadline=item.payment_deadline,
                     divisor=item.divisor,
                     required_amount=item.required_amount,
+                    ytd_paid=ytd_paid.get(item.group_id, Decimal("0")),
                     taxable_amount=taxable_by_group.get(item.group_id, Decimal("0")),
                     rule_dataset_id=item.rule_dataset_id,
                     timing_rule=item.timing_rule,
@@ -896,6 +1142,7 @@ def _apply_annual_rmd_qcd(
             ),
         ),
         entries,
+        historical_tax_entries,
     )
 
 
@@ -1213,9 +1460,12 @@ def _raise_if_unsupported_federal_processing(
         )
     if rules is not None:
         return
-    raise ValueError(
+    raise CalculationInputError(
+        "missing_federal_rules",
         f"Federal tax/AGI processing is unsupported for tax year {year}; "
-        f"triggering source IDs: {', '.join(source_ids)}; no explicit rule dataset exists"
+        f"triggering source IDs: {', '.join(source_ids)}; no explicit rule dataset exists",
+        year=year,
+        source_ids=tuple(source_ids),
     )
 
 
@@ -1241,13 +1491,10 @@ def _federal_processing_source_ids(
                 and income.spendable_cash_amount > 0
             )
         )
-        if requires_processing:
+        if requires_processing or income.federal_income_tax_withholding > 0:
             source_ids.append(f"income:{income.income_id}")
     for source in request.plan.social_security:
-        if (
-            _social_security_months_received(request.plan, source, year) > 0
-            and source.monthly_benefit > 0
-        ):
+        if _social_security_receipts(request.plan, source, year) and source.monthly_benefit > 0:
             source_ids.append(f"social-security:{source.id}")
     accounts = {account.id: account for account in request.plan.accounts}
     for transaction in plan_transactions:
@@ -1286,7 +1533,8 @@ def _taxable_conversion_amount(transaction: AnnualTransactionInput) -> Decimal:
     )
 
 
-def _validate_2026_transaction_tax_treatment(
+def _validate_transaction_tax_treatment(
+    year: int,
     transactions: list[AnnualTransactionInput],
     accounts: dict[str, AccountInput],
 ) -> None:
@@ -1301,12 +1549,12 @@ def _validate_2026_transaction_tax_treatment(
         source = accounts.get(transaction.source_account_id or "")
         if source is not None and source.account_type in _PRETAX_ACCOUNT_TYPES:
             raise ValueError(
-                f"Taxable-distribution treatment is not implemented for 2026 pretax "
+                f"Taxable-distribution treatment is not implemented for {year} pretax "
                 f"withdrawal {transaction.id}"
             )
         if source is not None:
             raise ValueError(
-                f"Federal tax treatment is unsupported for 2026 withdrawal "
+                f"Federal tax treatment is unsupported for {year} withdrawal "
                 f"{transaction.id} from {source.account_type.value}"
             )
 
@@ -1315,13 +1563,19 @@ def _validate_projection_generated_transaction_types(
     transactions: list[AnnualTransactionInput],
 ) -> None:
     for transaction in transactions:
-        if transaction.transaction_type is TransactionType.FEDERAL_TAX_PAYMENT:
+        if transaction.transaction_type in {
+            TransactionType.FEDERAL_TAX_PAYMENT,
+            TransactionType.FEDERAL_TAX_REFUND,
+        }:
             raise ValueError("Federal tax payment transactions are generated by the projection")
         if transaction.transaction_type is TransactionType.SOCIAL_SECURITY_INCOME:
             raise ValueError("Social Security income transactions are generated by the projection")
         if transaction.transaction_type is TransactionType.RMD_DISTRIBUTION:
             raise ValueError("RMD distribution transactions are generated by the projection")
-        if transaction.transaction_type is TransactionType.MISSOURI_TAX_PAYMENT:
+        if transaction.transaction_type in {
+            TransactionType.MISSOURI_TAX_PAYMENT,
+            TransactionType.MISSOURI_TAX_REFUND,
+        }:
             raise ValueError("Missouri tax payment transactions are generated by the projection")
         if transaction.transaction_type is TransactionType.MEDICARE_PAYMENT:
             raise ValueError("Medicare payment transactions are generated by the projection")
@@ -1332,6 +1586,71 @@ def _validate_projection_generated_transaction_types(
             raise ValueError("QCD transactions are generated by the projection")
 
 
+def _post_transactions(
+    transactions: list[AnnualTransactionInput],
+    accounts: dict[str, AccountInput],
+    balances: dict[str, Decimal],
+    activity: dict[str, AccountActivity],
+    plan: PlanInput,
+) -> list[TransactionLedgerEntry]:
+    return [
+        apply_transaction(
+            item,
+            accounts,
+            balances,
+            activity,
+            allow_negative_cash_balance=plan.allow_negative_cash_balance,
+        )
+        for item in transactions
+    ]
+
+
+def _reject_early_pretax_movements(
+    early: list[AnnualTransactionInput],
+    plan: PlanInput,
+    accounts: dict[str, AccountInput],
+    beginning: dict[str, Decimal],
+    year: int,
+    rules: RmdQcdRules,
+) -> None:
+    movements = [
+        item
+        for item in early
+        if item.transaction_type
+        in {
+            TransactionType.ROTH_CONVERSION,
+            TransactionType.PRETAX_ROLLOVER,
+        }
+    ]
+    if not movements:
+        return
+    obligations = calculate_rmd_obligations(
+        year,
+        tuple(RmdOwnerInput(owner_id=p.id, date_of_birth=p.date_of_birth) for p in plan.people),
+        tuple(
+            RmdAccountInput(
+                account_id=a.id,
+                owner_id=a.owner_id,
+                account_type=a.account_type,
+                prior_year_end_balance=beginning[a.id],
+                workplace_plan_rmd=a.workplace_plan_rmd,
+            )
+            for a in accounts.values()
+        ),
+        rules,
+    )
+    owners_due = {item.owner_id for item in obligations.obligations if item.required_amount > 0}
+    for item in movements:
+        source = accounts.get(item.source_account_id or "")
+        if source is not None and source.owner_id in owners_due:
+            raise CalculationInputError(
+                "rmd_before_pretax_movement",
+                "Conversion or rollover cannot precede the modeled RMD settlement date",
+                year=year,
+                source_ids=(item.id,),
+            )
+
+
 def _social_security_transactions(
     request: ProjectionRequest,
     year: int,
@@ -1339,29 +1658,39 @@ def _social_security_transactions(
     benefits: list[AnnualSocialSecurityBenefit] = []
     transactions: list[AnnualTransactionInput] = []
     for source in request.plan.social_security:
-        months = _social_security_months_received(request.plan, source, year)
-        if months == 0:
+        receipts = _social_security_receipts(request.plan, source, year)
+        if not receipts:
             continue
-        years_after_claim = year - source.claim_date.year
-        monthly_benefit = (
-            source.monthly_benefit * (Decimal("1") + source.annual_cola) ** years_after_claim
-        ).quantize(_CENT, rounding=ROUND_HALF_UP)
-        gross_benefit = monthly_benefit * months
-        benefit_months = _social_security_benefit_months(request.plan, source, year)
+        gross_benefit = sum((item.amount for item in receipts), Decimal("0"))
         benefits.append(
             AnnualSocialSecurityBenefit(
                 source_id=source.id,
                 owner_id=source.owner_id,
                 benefit_subtype=source.benefit_subtype,
-                monthly_benefit=monthly_benefit,
-                months_received=months,
+                monthly_benefit=receipts[-1].amount,
+                months_received=len(receipts),
                 gross_benefit=gross_benefit,
-                benefit_period_start=date(year, benefit_months[0], 1),
-                benefit_period_end=date(year, benefit_months[-1], 1),
-                applied_cola_years=years_after_claim,
+                benefit_period_start=receipts[0].entitlement_month,
+                benefit_period_end=receipts[-1].entitlement_month,
+                first_receipt_month=receipts[0].receipt_month,
+                last_receipt_month=receipts[-1].receipt_month,
+                applied_cola_years=receipts[-1].applied_cola_years,
             )
         )
-        if gross_benefit > 0:
+        if request.options.transaction_timing == "dated":
+            transactions.extend(
+                AnnualTransactionInput(
+                    id=f"social-security:{source.id}:{item.receipt_month}",
+                    year=year,
+                    posting_date=item.receipt_month,
+                    transaction_type=TransactionType.SOCIAL_SECURITY_INCOME,
+                    amount=item.amount,
+                    destination_account_id=source.destination_account_id,
+                )
+                for item in receipts
+                if item.amount > 0
+            )
+        elif gross_benefit > 0:
             transactions.append(
                 AnnualTransactionInput(
                     id=f"social-security:{source.id}:{year}",
@@ -1374,27 +1703,108 @@ def _social_security_transactions(
     return benefits, transactions
 
 
-def _social_security_months_received(
+def _social_security_receipts(
     plan: PlanInput,
     source: SocialSecurityInput,
     year: int,
-) -> int:
-    return len(_social_security_benefit_months(plan, source, year))
+) -> tuple[SocialSecurityReceipt, ...]:
+    return social_security_receipts(
+        source.claim_date,
+        source.monthly_benefit,
+        source.annual_cola,
+        max(plan.start_date, date(year, 1, 1)),
+        min(plan.end_date, date(year, 12, 31)),
+        source.receipt_lag_months,
+    )
 
 
-def _social_security_benefit_months(
+def _dated_income_transactions(
     plan: PlanInput,
-    source: SocialSecurityInput,
     year: int,
-) -> list[int]:
-    if year < source.claim_date.year:
-        return []
-    first_benefit_month = source.claim_date.month if year == source.claim_date.year else 1
-    return [
-        month
-        for month in range(first_benefit_month, 13)
-        if plan.start_date <= date(year, month, 1) <= plan.end_date
-    ]
+    resolved: list[ResolvedAnnualIncome],
+) -> list[AnnualTransactionInput]:
+    annual = {item.income_id: item for item in resolved}
+    historical = (
+        plan.opening_history.income_tax_by_source
+        if plan.opening_history is not None and year == plan.start_date.year
+        else {}
+    )
+    sources = {income.id: income for income in plan.income}
+    for source_id in historical:
+        income = sources.get(source_id)
+        if (
+            income is None
+            or source_id not in annual
+            or income.start_date >= plan.start_date
+            or year not in income.annual_overrides
+        ):
+            raise CalculationInputError(
+                "unsupported_opening_income_tax_source",
+                "Opening tax records require continuing income and an explicit full-year override",
+                year=year,
+                source_ids=(source_id,),
+            )
+    transactions: list[AnnualTransactionInput] = []
+    owners = {p.id: p.retirement_date for p in plan.people}
+    for income in plan.income:
+        receipts = [item for item in income.dated_receipts if item.receipt_date.year == year]
+        end = (
+            owners.get(income.owner_id or "")
+            if income.stop_rule is IncomeStopRule.OWNER_RETIREMENT_DATE
+            else income.end_date
+        )
+        for item in receipts:
+            if (
+                not max(plan.start_date, income.start_date)
+                <= item.receipt_date
+                <= min(plan.end_date, end or plan.end_date)
+            ):
+                raise ValueError(
+                    f"Dated receipt for income {income.id} is outside its active period"
+                )
+        if income.id not in annual:
+            continue
+        row = annual[income.id]
+        prior = historical.get(income.id)
+        zero = Decimal("0")
+        totals = (
+            sum((item.spendable_cash for item in receipts), zero),
+            sum((item.taxable_amount for item in receipts), zero)
+            + (prior.taxable_amount if prior else zero),
+            sum((item.federal_withholding for item in receipts), zero)
+            + (prior.federal_withholding if prior else zero),
+            sum((item.state_withholding for item in receipts), zero)
+            + (prior.state_withholding if prior else zero),
+        )
+        if totals != (
+            row.spendable_cash_amount,
+            row.taxable_amount,
+            row.federal_income_tax_withholding,
+            row.state_income_tax_withholding,
+        ):
+            raise CalculationInputError(
+                "income_receipt_mismatch",
+                "Dated receipts must reconcile to resolved cash, taxable income, and withholding",
+                year=year,
+                source_ids=(f"income:{income.id}",),
+            )
+        transactions.extend(
+            AnnualTransactionInput(
+                id=f"income:{income.id}:{year}:{index}",
+                year=year,
+                posting_date=item.receipt_date,
+                transaction_type=TransactionType.INCOME,
+                amount=item.spendable_cash,
+                destination_account_id=row.destination_account_id,
+                income_taxable_amount=item.taxable_amount,
+                federal_income_tax_withholding=item.federal_withholding,
+                state_income_tax_withholding=item.state_withholding,
+                assumption_source=row.assumption_source,
+                payroll_deductions_embedded_in_cash=row.payroll_deductions_embedded_in_cash,
+            )
+            for index, item in enumerate(receipts, 1)
+        )
+    return transactions
 
 
 def _income_transactions(
@@ -1424,7 +1834,7 @@ def _income_transactions(
 def _resolve_annual_income(request: ProjectionRequest, year: int) -> list[ResolvedAnnualIncome]:
     """Resolve income without mutating plan inputs; overrides trump annual amounts."""
     plan = request.plan
-    full_calendar_year = date(year, 1, 1) >= plan.start_date and date(year, 12, 31) <= plan.end_date
+    period_start, period_end, _ = _growth_period(plan, year)
     resolved: list[ResolvedAnnualIncome] = []
     owners = {person.id: person for person in plan.people}
     for income in plan.income:
@@ -1438,7 +1848,9 @@ def _resolve_annual_income(request: ProjectionRequest, year: int) -> list[Resolv
             )
             else None
         )
-        if year < income.start_date.year or (end_date is not None and year > end_date.year):
+        active_start = max(period_start, income.start_date)
+        active_end = min(period_end, end_date) if end_date is not None else period_end
+        if active_start > active_end:
             continue
         if income.destination_account_id is None:
             raise ValueError(f"Income {income.id} requires a destination cash account")
@@ -1461,13 +1873,13 @@ def _resolve_annual_income(request: ProjectionRequest, year: int) -> list[Resolv
             source = income.assumption_source
             w2_payroll_tax_bases = income.w2_payroll_tax_bases
             self_employment_tax_base = income.self_employment_tax_base
-            if full_calendar_year and _requires_monthly_proration(income, end_date, year):
-                if _has_partial_boundary_month(income.start_date, end_date, year):
+            if income.income_type is not IncomeType.SELF_EMPLOYMENT_NET_INCOME:
+                if _has_partial_boundary_month(active_start, active_end, year):
                     raise ValueError(
                         f"Income {income.id} requires an annual override for "
                         "a mid-month start or stop"
                     )
-                months = _active_months(income.start_date, end_date, year)
+                months = _active_months(active_start, active_end, year)
                 factor = Decimal(months) / Decimal("12")
                 taxable = (taxable * factor).quantize(_CENT, rounding=ROUND_HALF_UP)
                 cash = (cash * factor).quantize(_CENT, rounding=ROUND_HALF_UP)
@@ -1477,6 +1889,16 @@ def _resolve_annual_income(request: ProjectionRequest, year: int) -> list[Resolv
                 state_withholding = (state_withholding * factor).quantize(
                     _CENT, rounding=ROUND_HALF_UP
                 )
+        if income.income_type is IncomeType.UNSPECIFIED and (
+            taxable > 0 or federal_withholding > 0 or state_withholding > 0
+        ):
+            raise CalculationInputError(
+                "unclassified_taxable_income",
+                "Federal AGI treatment is unsupported for unclassified "
+                f"income {income.id} in {year}",
+                year=year,
+                source_ids=(f"income:{income.id}",),
+            )
         resolved.append(
             ResolvedAnnualIncome(
                 income_id=income.id,
@@ -1497,14 +1919,6 @@ def _resolve_annual_income(request: ProjectionRequest, year: int) -> list[Resolv
     return resolved
 
 
-def _requires_monthly_proration(
-    income: IncomeInput,
-    end_date: date | None,
-    year: int,
-) -> bool:
-    return income.start_date.year == year or (end_date is not None and end_date.year == year)
-
-
 def _active_months(start_date: date, end_date: date | None, year: int) -> int:
     return sum(
         1
@@ -1519,5 +1933,4 @@ def _has_partial_boundary_month(start_date: date, end_date: date | None, year: i
         return True
     if end_date is None or end_date.year != year:
         return False
-    next_day = end_date + timedelta(days=1)
-    return next_day.month == end_date.month
+    return end_date.day != monthrange(year, end_date.month)[1]
