@@ -2,145 +2,102 @@
 
 ## Project
 
-This repository contains `retirement_core`, a deterministic retirement calculation
-engine and API foundation written in Python 3.14+.
+`retirement_core` is a deterministic retirement calculation engine and FastAPI
+adapter. This file is the shared engineering guidance for Codex in VS Code and the
+desktop app. See [README.md](README.md) for setup,
+[architecture](docs/architecture.md) for layer boundaries, the
+[calculator guide](docs/calculators.md) for supported behavior, and the
+[rule dataset guide](data/rules/README.md) for current years and provenance.
 
-## Current capabilities
+The engine supports reconciled annual and dated projections, opening balance
+replay, scheduled debt payments, Social Security, IRA RMDs and QCDs, separate
+Traditional 401(k) RMDs, and limited-scope tax and Medicare calculations. The
+standalone calculator API uses the same engine functions. Typed self-employment
+inputs and standalone tax calculations exist. Household projections with
+self-employment income fail closed. The local r3 preflight reports readiness
+blockers. Check code, datasets, and tests before treating planned behavior as
+implemented.
 
-The project currently provides:
+## Environment and workflow
 
-- Pydantic models for plans, accounts, income, and annual transactions
-- Deterministic annual account and household cash-flow reconciliation
-- Full-year account growth and simple actual-calendar-day proration for partial
-  years, with growth applied before annual transactions
-- Negative investment returns and optional year-specific return overrides
-- Explicit income, spending, contribution, withdrawal, transfer, Roth conversion,
-  and charitable-giving transactions
-- Cash accounts with negative-balance protection
-- Typed recurring W-2 wages and VA disability income, including annual overrides
-- Withholding-aware federal and Missouri settlements and refunds
-- Annual federal AGI and IRMAA MAGI records with component provenance
-- Federal tax-rule selection by tax year; federally relevant unsupported years
-  fail closed rather than being treated as zero tax
-- Multi-year Social Security benefit generation and 2026 MFJ taxable-benefit
-  calculation, including tax-exempt interest in provisional income
-- IRA RMD and configurable QCD projections, plus separate Traditional 401(k)
-  obligations and account-specific 401(k) RMD distributions
-- 2026 married-filing-jointly federal tax within the supported ordinary-income scope
-- Projected 2026 Missouri married-filing-combined retirement-income tax within its
-  documented scope
-- Medicare Part B, Part D, and IRMAA premium cash-flow projections using
-  premium-year rules and a two-year MAGI lookback
-- Immutable transaction inputs and generated ledger results
-- A FastAPI adapter
-- PostgreSQL models and Alembic migration scaffolding
-- Versioned external rule-dataset interfaces
-- Unit and API tests with terminal coverage reporting through `make pre`
+- Develop and verify in WSL/Linux with the project's Python 3.14 virtual
+  environment. Confirm the repo root, interpreter, virtual environment, and
+  dependencies before running checks. Use the Makefile and project configuration.
+  If the required environment is unavailable, report the blocker and which
+  checks remain unrun. Windows-native Python is outside the supported workflow.
+- Check Git status and inspect relevant code, docs, and tests before editing.
+  Establish a test baseline before significant changes and distinguish existing
+  failures from regressions. Preserve existing work and minimize the diff.
+- Keep domain and engine logic independent of FastAPI, SQLAlchemy, PostgreSQL,
+  reporting, and UI code. Reuse typed inputs and existing calculations. Keep plan
+  inputs and generated ledger results immutable. Preserve supported input contracts
+  and document intentional schema changes.
+- For complex work, define acceptance criteria and proceed one phase at a time.
+  Obtain approval for material architecture changes, breaking changes, or scope
+  expansion. Leave changes uncommitted for review. Committing, pushing, merging,
+  rebasing, releasing, and destructive operations require explicit approval.
+- Keep household records and inputs local. Use synthetic data in tests and
+  examples. Redact private data from logs and reports, and keep private files,
+  credentials, virtual environments, caches, and local output out of Git.
+  External transmission and telemetry require explicit approval.
 
-Account balances are measured at `plan.start_date`. Full calendar years use the
-configured annual return; partial years use simple inclusive actual-day proration.
-An account may override its return for a specific year. Growth is applied before
-generated and declared transactions.
+## Financial correctness
 
-Only years with explicit rule datasets are supported. Federal ordinary tax covers
-2026 and 2027 MFJ; Missouri has a provisional 2026 dataset. Medicare premium years
-and indexed QCD caps are limited to the values present in the repository.
-Standalone calculator routes call the same calculation functions as projections;
-see `docs/calculators.md` for their scope and input contracts.
-
-## Repository structure
+- Use `Decimal` for financial values and preserve established precision and
+  rounding. Calculations are deterministic unless the scenario explicitly calls
+  for stochastic behavior. Identical inputs, assumptions, and rule versions
+  must produce identical results.
+- Use versioned, attributable rule datasets for regulatory values. Verify changes
+  against primary sources such as enacted law, IRS, SSA, CMS, or the relevant state
+  agency. Record the source, effective date, year, and version. Distinguish enacted
+  rules, proposals, and projected assumptions. Use projected rules only when
+  explicitly selected for the planning run and disclose their provenance.
+  Fail clearly on missing, contradictory, or unsupported inputs or rules.
+  Document intentional assumption changes.
+- Preserve owner-specific treatment, filing status, account tax character,
+  eligibility thresholds, transaction order, and partial-year cutovers.
+  Distinguish gross income, taxable income, withholding, spendable cash, and
+  tax liability. Credit W-2 withholding in the tax settlement. Spendable W-2 cash
+  already reflects that withholding. Roth conversions are explicit account
+  transfers and generate no spendable household cash.
+- Opening balances are as of `plan.start_date`. Apply the configured annual
+  return for full calendar years and simple inclusive actual-day proration for
+  partial years, using year-specific overrides when supplied. Growth posts before
+  generated and declared transactions, including in dated mode.
+- Reconcile accounts and household cash annually. Fail the projection when a
+  reconciliation difference exceeds `$0.01`. Preserve traceability from each
+  material result to its inputs, rule versions, transactions, and ledger entries.
 
 ```text
-src/retirement_core/
-  api/              FastAPI adapter
-  application/      Use-case services
-  domain/           Pydantic models and enums
-  engine/           Projection, transaction, and reconciliation logic
-  infrastructure/   Database and rule-provider adapters
-  reporting/        Reporting scaffold
-  rules/            Versioned rule-dataset contracts
+Account ending balance =
+  beginning balance + growth + income + contributions + transfers in
+  - spending - withdrawals - transfers out
 
-tests/              Unit and API tests
-data/rules/         Versioned regulatory data and placeholders
-examples/           Example plan inputs
-alembic/            Database migrations
-docs/               Architecture documentation and ADRs
+Household surplus or deficit =
+  spendable income + cash withdrawals + federal refunds + Missouri refunds
+  - spending - contributions - federal tax payments - Missouri tax payments
+  - Medicare costs
 ```
 
-## Permanent engineering rules
+The current account aggregates include income in contributions and spending in
+withdrawals. Ledger entries retain the explicit transaction types.
 
-1. Financial calculations must be deterministic unless a scenario explicitly
-   requests stochastic behavior.
-2. Use `Decimal` for financial values; never use binary floating point.
-3. Every account must conceptually reconcile annually:
-   `beginning + growth + income + contributions + transfers in - spending - withdrawals
-   - transfers out = ending`.
-   The current aggregate account result records income in `contributions` and spending
-   in `withdrawals`; transaction ledger entries preserve their explicit types.
-4. Household cash flow must reconcile annually:
-   `spendable income + cash withdrawals + federal tax refunds + Missouri tax refunds
-   - spending - contributions - federal tax payments - Missouri tax payments
-   - Medicare costs = surplus or deficit`.
-   Withholding is already reflected in configured spendable W-2 cash and is not
-   subtracted again.
-5. A reconciliation difference greater than `$0.01` must fail the projection.
-6. Transfers must be explicit. Roth conversions are account transfers, not
-   spendable household cash.
-7. Never silently change a planning assumption. Document intentional assumption
-   changes in the relevant input, test, ADR, or architecture document.
-8. Authoritative financial logic belongs in the domain or engine, not in API,
-   database, reporting, or frontend code.
-9. Regulatory values must come from versioned, attributable datasets rather than
-   being hard-coded in calculation functions.
-10. Every financial rule or bug fix requires tests, including boundary and
-    reconciliation cases.
-11. Preserve auditability: material results must be traceable to inputs,
-    transactions, calculation rules, and annual ledger entries.
-12. Treat retirement and household data as private. Do not add external telemetry,
-    analytics, or data transmission without explicit approval.
-13. Preserve backward compatibility for plan inputs when practical. Clearly
-    document intentional schema changes.
+## Verification and review
 
-## Planned behavior
-
-Future work may add:
-
-- Additional federal and state income-tax rules
-- Additional Social Security benefit and taxation rules
-- Additional RMD account types, first-RMD deferral, and inherited-IRA rules
-- Medicare appeals, late-enrollment penalties, hold-harmless, Extra Help, survivor
-  behavior, and other advanced Medicare behavior
-- Survivor and long-term-care scenarios
-- Withdrawal and Roth-conversion optimization
-- Self-employment tax, QBI, payroll taxes, and payroll-contribution mechanics
-- Traditional 401(k) Missouri retirement-subtraction classification
-- Monte Carlo or other stochastic market modeling
-- Versioned JSON, CSV, and Excel reports
-- Additional input validation and schema formats
-- Frontend applications that consume engine results without duplicating logic
-
-Planned behavior must not be treated as implemented until corresponding code,
-versioned data, and tests exist.
-
-## Verification
-
-Run the complete preflight suite:
-
-```bash
-make pre
-```
-
-Run tests directly:
-
-```bash
-pytest
-```
-
-Run the local API:
-
-```bash
-uvicorn retirement_core.api.app:create_app --factory --reload
-```
-
-Before completing a change, ensure formatting, linting, type checking, and tests pass.
-Do not commit generated environments, caches, secrets, or local output artifacts.
+- Add meaningful regression tests for financial rules and bug fixes. Derive expected
+  values independently of the implementation. Cover boundaries, invalid inputs,
+  owner and year transitions, and interactions that could double-count cash or
+  ignore a liability. Use parameterized or property-based tests where they help.
+- For material financial changes, independently reconcile a representative case
+  and check multi-year effects, including cumulative cash flow. Challenge assumptions
+  and try a counterexample before finalizing. State what remains unverified and
+  seek independent review for consequential rule or architecture changes.
+- Run targeted tests and `make pre` in the active WSL virtual environment.
+  Preflight runs formatting, linting, type checks, and the complete test suite
+  with coverage. Verify at least **95% aggregate line coverage** from the report
+  and review relevant branch gaps. A passing `make pre` alone does not enforce the
+  coverage target. Preserve test strength and quality gates.
+- Inspect the final Git diff. Report status (PASS, PARTIAL, or FAIL), material
+  changes, commands and results, coverage, rule sources and assumptions when
+  applicable, unresolved risks, and Git status. Report verification only when
+  the check ran.
