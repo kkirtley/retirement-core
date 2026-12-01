@@ -1,0 +1,43 @@
+default_permissions = "retirement-review"
+approval_policy = "never"
+web_search = "disabled"
+
+[shell_environment_policy]
+inherit = "core"
+ignore_default_excludes = false
+
+[shell_environment_policy.filters]
+PATH = "include"
+LANG = "include"
+"LC_*" = "include"
+TERM = "include"
+
+[features]
+apps = false
+plugins = false
+
+[agents]
+max_concurrent_threads_per_session = 3
+
+[permissions.retirement-review]
+description = "Read-only access to agent guidance and sanitized handoffs."
+
+[permissions.retirement-review.filesystem]
+":root" = "deny"
+":minimal" = "read"
+"/home/kevin/.vscode-server/extensions/openai.chatgpt-26.1120.50957-linux-x64/bin/linux-x86_64/codex" = "read"
+
+[permissions.retirement-review.filesystem.":workspace_roots"]
+"AGENTS.md" = "read"
+".codex/config.toml" = "read"
+".codex/agents" = "read"
+"docs/agent-workflow.md" = "read"
+"docs/agent-handoffs" = "read"
+".git" = "read"
+
+[permissions.retirement-review.network]
+enabled = false
+
+[permissions.retirement-engineer]
+description = "Engineering baseline. The owner must grant each approved write path for the session."
+extends = "retirement-review"

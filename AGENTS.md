@@ -101,3 +101,12 @@ withdrawals. Ledger entries retain the explicit transaction types.
   changes, commands and results, coverage, rule sources and assumptions when
   applicable, unresolved risks, and Git status. Report verification only when
   the check ran.
+
+## Agent workflow
+
+The primary Codex agent acts as Technical Lead. Use the [agent workflow](docs/agent-workflow.md)
+for task handoffs to the Financial Domain Analyst, Software Engineer, and
+Independent Verifier. Use the read-only review session by default and a separate,
+owner-scoped session for engineering writes. Keep private inputs out of both
+handoffs and agent context. The owner retains approval authority, and an
+independent verification failure blocks acceptance.

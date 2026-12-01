@@ -1,0 +1,25 @@
+{
+  "opening_balances": {
+    "a-checking": "150.00",
+    "b-reserve": "30.00"
+  },
+  "ending_balances": {
+    "a-checking": "187.00",
+    "b-reserve": "30.00"
+  },
+  "taxable_wages": "132.00",
+  "household": {
+    "gross_income": "70.00",
+    "federal_withholding": "12.00",
+    "federal_tax_refund": "12.00",
+    "spending": "45.00",
+    "cash_surplus": "37.00"
+  },
+  "debt": {
+    "beginning_principal": "1000.00",
+    "principal_paid": "40.00",
+    "interest_paid": "5.00",
+    "cash_paid": "45.00",
+    "ending_principal": "960.00"
+  }
+}

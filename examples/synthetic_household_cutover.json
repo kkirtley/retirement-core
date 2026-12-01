@@ -1,0 +1,110 @@
+{
+  "plan": {
+    "household_name": "Synthetic household cutover (SYN-R3-01)",
+    "filing_status": "married_filing_jointly",
+    "start_date": "2026-03-01",
+    "end_date": "2026-12-31",
+    "people": [
+      {
+        "id": "a",
+        "name": "Fictional Owner A",
+        "date_of_birth": "1980-01-01"
+      },
+      {
+        "id": "b",
+        "name": "Fictional Owner B",
+        "date_of_birth": "1982-01-01"
+      }
+    ],
+    "accounts": [
+      {
+        "id": "a-checking",
+        "owner_id": "a",
+        "account_type": "cash",
+        "starting_balance": "150.00"
+      },
+      {
+        "id": "b-reserve",
+        "owner_id": "b",
+        "account_type": "cash",
+        "starting_balance": "30.00"
+      }
+    ],
+    "opening_history": {
+      "source_id": "synthetic-opening-history",
+      "prior_year_end_balances": {
+        "a-checking": "100.00",
+        "b-reserve": "30.00"
+      },
+      "postings": [
+        {
+          "id": "synthetic-opening-payroll",
+          "posting_date": "2026-02-01",
+          "amount": "50.00",
+          "destination_account_id": "a-checking"
+        }
+      ],
+      "income_tax_by_source": {
+        "synthetic-w2": {
+          "source_id": "synthetic-pay-register",
+          "taxable_amount": "55.00",
+          "federal_withholding": "5.00"
+        }
+      }
+    },
+    "income": [
+      {
+        "id": "synthetic-w2",
+        "income_type": "w2_wages",
+        "owner_id": "a",
+        "start_date": "2026-01-01",
+        "destination_account_id": "a-checking",
+        "annual_taxable_amount": "132.00",
+        "annual_spendable_cash_amount": "120.00",
+        "annual_federal_income_tax_withholding": "12.00",
+        "annual_overrides": {
+          "2026": {
+            "taxable_amount": "132.00",
+            "spendable_cash_amount": "70.00",
+            "federal_income_tax_withholding": "12.00"
+          }
+        },
+        "dated_receipts": [
+          {
+            "receipt_date": "2026-03-01",
+            "spendable_cash": "70.00",
+            "taxable_amount": "77.00",
+            "federal_withholding": "7.00"
+          }
+        ]
+      }
+    ],
+    "federal_tax_payment_account_id": "a-checking",
+    "debts": [
+      {
+        "id": "synthetic-loan",
+        "starting_principal": "1000.00"
+      }
+    ],
+    "transactions": [
+      {
+        "id": "synthetic-loan-payment",
+        "year": 2026,
+        "posting_date": "2026-03-01",
+        "transaction_type": "debt_payment",
+        "source_account_id": "a-checking",
+        "amount": "45.00",
+        "debt_payment": {
+          "debt_id": "synthetic-loan",
+          "principal": "40.00",
+          "interest": "5.00"
+        }
+      }
+    ]
+  },
+  "options": {
+    "scenario_id": "synthetic-household-cutover",
+    "transaction_timing": "dated",
+    "persist_results": false
+  }
+}
