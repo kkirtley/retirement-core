@@ -481,6 +481,7 @@ class PlanInput(BaseModel):
     medicare: MedicarePlanInput | None = None
     taxable_rmd_destination_account_by_owner: dict[str, str] = Field(default_factory=dict)
     taxable_rmd_source_policy: TaxableRmdSourcePolicyInput | None = None
+    rmd_qcd_payment_dates_by_year: dict[int, date] = Field(default_factory=dict)
     allow_negative_cash_balance: bool = False
     metadata: dict[str, str] = Field(default_factory=dict)
 
@@ -498,6 +499,11 @@ class PlanInput(BaseModel):
             raise ValueError("Debt payments must reference a known debt")
         if self.start_date > self.end_date:
             raise ValueError("Plan start_date cannot follow end_date")
+        if any(
+            day.year != year or not self.start_date <= day <= self.end_date
+            for year, day in self.rmd_qcd_payment_dates_by_year.items()
+        ):
+            raise ValueError("Each RMD/QCD payment date must match its year and be within the plan")
         if any(
             year < self.start_date.year or year > self.end_date.year for year in self.qbi_by_year
         ):

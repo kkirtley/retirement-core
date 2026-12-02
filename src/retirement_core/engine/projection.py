@@ -47,6 +47,7 @@ from retirement_core.domain.models import (
     SocialSecurityTaxationResult,
     TransactionLedgerEntry,
 )
+from retirement_core.domain.opening import OpeningHistory
 from retirement_core.domain.qbi import QbiDeductionResult
 from retirement_core.domain.tax import AnnualFederalAgiResult, AnnualSelfEmploymentTaxResult
 from retirement_core.engine.debt import reconcile_debt_payments
@@ -73,7 +74,7 @@ from retirement_core.engine.medicare_irmaa import (
     validate_medicare_billing_dates,
 )
 from retirement_core.engine.missouri_tax import MissouriOwnerIncome, calculate_missouri_income_tax
-from retirement_core.engine.opening import reconcile_opening
+from retirement_core.engine.opening import reconcile_opening, reconcile_opening_ira_tax_activity
 from retirement_core.engine.projected_self_employment import project_self_employment_tax
 from retirement_core.engine.qbi import calculate_qbi_deduction
 from retirement_core.engine.rmd_qcd import (
@@ -84,7 +85,6 @@ from retirement_core.engine.rmd_qcd import (
     calculate_rmd,
     calculate_rmd_obligations,
 )
-from retirement_core.engine.rmd_ytd import YtdRmdPayment, reconcile_ytd_rmd
 from retirement_core.engine.roth_backoff import run_with_roth_backoff
 from retirement_core.engine.self_employment_tax import OwnerSelfEmploymentTaxResult
 from retirement_core.engine.social_security import SocialSecurityReceipt, social_security_receipts
@@ -139,6 +139,15 @@ def _run_projection(
 ) -> ProjectionResult:
     plan = request.plan
     dated = request.options.transaction_timing == "dated"
+    history = plan.opening_history
+    requires_rmd_qcd = _requires_rmd_qcd(plan.people, plan.accounts)
+    audit_rmd_history = history is not None and (
+        history.ira_activity is not None or history.fully_taxable_ira_rmd_posting_ids is not None
+    )
+    if history is not None and history.ira_activity is not None and not requires_rmd_qcd:
+        raise ValueError("Opening IRA evidence requires owners and Traditional retirement accounts")
+    if plan.rmd_qcd_payment_dates_by_year and not dated:
+        raise ValueError("RMD/QCD payment dates require dated transaction timing")
     if dated and plan.medicare is not None:
         enrolled = {
             member.owner_id
@@ -199,10 +208,16 @@ def _run_projection(
 
     balances = {account.id: account.starting_balance for account in plan.accounts}
     opening_reconciliation = (
-        reconcile_opening(plan.start_date, balances, plan.opening_history)
-        if plan.opening_history is not None
-        else None
+        reconcile_opening(plan.start_date, balances, history) if history is not None else None
     )
+    if history is not None and history.ira_activity is not None:
+        repeated = {item.id for item in history.postings} & {item.id for item in plan.transactions}
+        if repeated:
+            raise CalculationInputError(
+                "duplicate_opening_posting",
+                "Opening postings cannot also be declared projection transactions",
+                source_ids=tuple(sorted(repeated)),
+            )
     annual_accounts: list[AnnualAccountResult] = []
     annual_household: list[AnnualHouseholdResult] = []
     annual_debts: list[AnnualDebtResult] = []
@@ -285,7 +300,7 @@ def _run_projection(
 
         rmd_qcd_result: AnnualRmdQcdResult | None = None
         year_entries: list[TransactionLedgerEntry] = []
-        historical_tax_entries: list[TransactionLedgerEntry] = []
+        historical_tax_entries: tuple[TransactionLedgerEntry, ...] = ()
         social_security_benefits, social_security_transactions = _social_security_transactions(
             request, year
         )
@@ -308,52 +323,51 @@ def _run_projection(
             + plan_transactions
         )
         early: list[AnnualTransactionInput] = []
+        payment_date = None
         if dated:
+            payment_date = plan.rmd_qcd_payment_dates_by_year.get(year, growth_period_end)
             # Stable ties: income, Social Security, Medicare, then declared user order.
             pending.sort(key=lambda item: item.posting_date or growth_period_end)
             early = [
-                item
-                for item in pending
-                if (item.posting_date or growth_period_end) < growth_period_end
+                item for item in pending if (item.posting_date or growth_period_end) < payment_date
             ]
             pending = pending[len(early) :]
         rmd_rules = rmd_qcd_rules_by_year.get(year)
+        audit_history = history if audit_rmd_history and year == first_year else None
+        prior_year_end_balances = (
+            audit_history.prior_year_end_balances
+            if audit_history is not None
+            else beginning_balances
+        )
         if early and rmd_rules is not None:
             _reject_early_pretax_movements(
-                early, plan, accounts, beginning_balances, year, rmd_rules
+                early, plan, accounts, prior_year_end_balances, year, rmd_rules
             )
         year_entries.extend(_post_transactions(early, accounts, balances, activity, plan))
-        if _requires_rmd_qcd(plan.people, plan.accounts):
+        if requires_rmd_qcd:
             try:
                 rmd_qcd_rules = rmd_qcd_rules_by_year[year]
             except KeyError as error:
                 raise ValueError(
                     f"No applicable RMD/QCD rule dataset exists for projection year {year}"
                 ) from error
-            history = plan.opening_history
-            ytd = (
-                year == plan.start_date.year
-                and history is not None
-                and history.fully_taxable_ira_rmd_posting_ids is not None
-            )
-            if not ytd:
+            if audit_history is None:
                 _fail_for_partial_first_year_rmd(request, year, rmd_qcd_rules)
             rmd_qcd_result, generated_entries, historical_tax_entries = _apply_annual_rmd_qcd(
                 request,
                 year,
-                history.prior_year_end_balances
-                if ytd and history is not None
-                else beginning_balances,
+                prior_year_end_balances,
                 accounts,
                 balances,
                 activity,
                 rmd_qcd_rules,
-                audit_ytd=ytd,
+                audit_history=audit_history,
+                payment_date=payment_date,
             )
             reconcile_rmd_postings(rmd_qcd_result, generated_entries, accounts)
             year_entries.extend(generated_entries)
         year_entries.extend(_post_transactions(pending, accounts, balances, activity, plan))
-        tax_entries = historical_tax_entries + year_entries
+        tax_entries = [*historical_tax_entries, *year_entries]
 
         _raise_if_unsupported_federal_processing(
             year,
@@ -409,6 +423,8 @@ def _run_projection(
         )
         federal_withholding = sum(
             (income.federal_income_tax_withholding for income in resolved_income), Decimal("0")
+        ) + sum(
+            (entry.federal_income_tax_withholding for entry in historical_tax_entries), Decimal("0")
         )
         missouri_withholding = sum(
             (income.state_income_tax_withholding for income in resolved_income), Decimal("0")
@@ -825,8 +841,9 @@ def _apply_annual_rmd_qcd(
     activity: dict[str, AccountActivity],
     rules: RmdQcdRules,
     *,
-    audit_ytd: bool = False,
-) -> tuple[AnnualRmdQcdResult, list[TransactionLedgerEntry], list[TransactionLedgerEntry]]:
+    audit_history: OpeningHistory | None,
+    payment_date: date | None,
+) -> tuple[AnnualRmdQcdResult, list[TransactionLedgerEntry], tuple[TransactionLedgerEntry, ...]]:
     if not (
         rules.effective_from <= date(year, 12, 31)
         and (rules.effective_to is None or date(year, 12, 31) <= rules.effective_to)
@@ -848,71 +865,56 @@ def _apply_annual_rmd_qcd(
     )
     rmd = calculate_rmd(year, owner_inputs, account_inputs, rules)
     obligations = calculate_rmd_obligations(year, owner_inputs, account_inputs, rules)
-    ytd_paid: dict[str, Decimal] = {}
-    historical_tax_entries: list[TransactionLedgerEntry] = []
-    if audit_ytd:
+    historical_tax_entries: tuple[TransactionLedgerEntry, ...] = ()
+    prior_qcd_by_owner: dict[str, Decimal] = {}
+    prior_rmd_paid_by_owner: dict[str, Decimal] = {}
+    if audit_history is not None:
         plan = request.plan
-        history = plan.opening_history
         if (
-            history is None
-            or request.options.transaction_timing != "dated"
+            request.options.transaction_timing != "dated"
             or plan.start_date == date(year, 1, 1)
             or plan.end_date < date(year, 12, 31)
             or plan.state_residency is not None
             or plan.social_security
-            or plan.giving_policy.qcd_policy.enabled
-            or any(a.account_type is AccountType.TRADITIONAL_401K for a in account_inputs)
             or not rules.tax_treatment.gross_rmd_is_ordinary_income
         ):
             raise ValueError(
-                "YTD RMD forecast requires a partial first year, fully taxable IRAs, dated mode, "
-                "and no QCD, Social Security or state tax"
+                "YTD RMD forecast requires a partial first year through December 31 in dated "
+                "mode, fully taxable IRA distributions, and no Social Security or state tax"
             )
-        postings = {item.id: item for item in history.postings}
-        payments = []
-        for posting_id in history.fully_taxable_ira_rmd_posting_ids or ():
-            posting = postings.get(posting_id)
-            source = accounts.get(posting.source_account_id or "") if posting else None
-            destination = accounts.get(posting.destination_account_id or "") if posting else None
-            if (
-                posting is None
-                or source is None
-                or source.account_type is not AccountType.TRADITIONAL_IRA
-                or destination is None
-                or destination.account_type is not AccountType.CASH
-            ):
-                raise ValueError(
-                    "YTD RMD must reference a reconciled Traditional IRA to cash posting"
+        if audit_history.ira_activity is None and (
+            plan.giving_policy.qcd_policy.enabled
+            or any(a.account_type is AccountType.TRADITIONAL_401K for a in account_inputs)
+        ):
+            raise ValueError("QCD or 401(k) with a YTD RMD forecast requires ira_activity evidence")
+        opening_activity = reconcile_opening_ira_tax_activity(
+            plan.start_date, audit_history, accounts, owner_inputs, obligations, rules
+        )
+        historical_tax_entries = opening_activity.tax_entries
+        prior_qcd_by_owner = opening_activity.qcd_by_owner
+        for owner in rmd.owners:
+            owner_id = owner.owner_id
+            qcd_credit = (
+                min(
+                    owner.qcd_satisfiable_rmd,
+                    prior_qcd_by_owner.get(owner_id, Decimal("0")),
                 )
-            payment = YtdRmdPayment(
-                group_id=f"ira:{source.owner_id}", owner_id=source.owner_id, posting=posting
+                if rules.tax_treatment.qcd_counts_toward_same_owner_rmd
+                else Decimal("0")
             )
-            payments.append(payment)
-            historical_tax_entries.append(
-                TransactionLedgerEntry(
-                    transaction_id=posting.id,
-                    year=year,
-                    posting_date=posting.posting_date,
-                    is_opening_actual=True,
-                    transaction_type=TransactionType.RMD_DISTRIBUTION,
-                    amount=posting.amount,
-                    source_account_id=source.id,
-                    taxable_ordinary_income=posting.amount,
-                    rmd_obligation_group_id=payment.group_id,
-                )
+            prior_rmd_paid_by_owner[owner_id] = (
+                opening_activity.rmd_paid_by_owner.get(owner_id, Decimal("0")) + qcd_credit
             )
-        ytd_paid = {
-            row.group_id: row.paid
-            for row in reconcile_ytd_rmd(obligations, plan.start_date, tuple(payments))
-        }
     qcd = calculate_qcd(
         request.plan.giving_policy.qcd_policy,
         owner_inputs,
         account_inputs,
         rmd,
         rules,
-        distribution_date=min(request.plan.end_date, date(year, 12, 31)),
+        distribution_date=payment_date or min(request.plan.end_date, date(year, 12, 31)),
         available_balances=balances,
+        prior_qcd_by_owner=prior_qcd_by_owner,
+        prior_rmd_paid_by_owner=prior_rmd_paid_by_owner,
     )
     entries: list[TransactionLedgerEntry] = []
     qcd_by_account: dict[str, Decimal] = {}
@@ -921,6 +923,7 @@ def _apply_annual_rmd_qcd(
             transaction = AnnualTransactionInput(
                 id=f"qcd:{owner_result.owner_id}:{allocation.account_id}:{year}",
                 year=year,
+                posting_date=payment_date,
                 transaction_type=TransactionType.CHARITABLE_GIVING,
                 amount=allocation.amount,
                 source_account_id=allocation.account_id,
@@ -941,18 +944,6 @@ def _apply_annual_rmd_qcd(
             )
 
     qcd_by_owner = {item.owner_id: item for item in qcd.owners}
-    if audit_ytd:
-        qcd_by_owner = {
-            key: item.model_copy(
-                update={
-                    "remaining_taxable_rmd": max(
-                        Decimal("0"),
-                        item.remaining_taxable_rmd - ytd_paid.get(f"ira:{key}", Decimal("0")),
-                    )
-                }
-            )
-            for key, item in qcd_by_owner.items()
-        }
     remaining_ira = sum(
         (item.remaining_taxable_rmd for item in qcd_by_owner.values()), Decimal("0")
     )
@@ -993,6 +984,7 @@ def _apply_annual_rmd_qcd(
             transaction = AnnualTransactionInput(
                 id=f"taxable-rmd:{owner_rmd.owner_id}:{account_id}:{year}",
                 year=year,
+                posting_date=payment_date,
                 transaction_type=TransactionType.RMD_DISTRIBUTION,
                 amount=amount,
                 source_account_id=account_id,
@@ -1069,6 +1061,7 @@ def _apply_annual_rmd_qcd(
         transaction = AnnualTransactionInput(
             id=f"taxable-rmd-401k:{obligation.owner_id}:{account_id}:{year}",
             year=year,
+            posting_date=payment_date,
             transaction_type=TransactionType.RMD_DISTRIBUTION,
             amount=obligation.required_amount,
             source_account_id=account_id,
@@ -1165,7 +1158,11 @@ def _apply_annual_rmd_qcd(
                     payment_deadline=item.payment_deadline,
                     divisor=item.divisor,
                     required_amount=item.required_amount,
-                    ytd_paid=ytd_paid.get(item.group_id, Decimal("0")),
+                    ytd_paid=(
+                        prior_rmd_paid_by_owner.get(item.owner_id, Decimal("0"))
+                        if item.group_type is RmdObligationGroupType.IRA_OWNER_AGGREGATE
+                        else Decimal("0")
+                    ),
                     taxable_amount=taxable_by_group.get(item.group_id, Decimal("0")),
                     rule_dataset_id=item.rule_dataset_id,
                     timing_rule=item.timing_rule,
@@ -1705,7 +1702,7 @@ def _reject_early_pretax_movements(
     early: list[AnnualTransactionInput],
     plan: PlanInput,
     accounts: dict[str, AccountInput],
-    beginning: dict[str, Decimal],
+    prior_year_end_balances: dict[str, Decimal],
     year: int,
     rules: RmdQcdRules,
 ) -> None:
@@ -1728,7 +1725,7 @@ def _reject_early_pretax_movements(
                 account_id=a.id,
                 owner_id=a.owner_id,
                 account_type=a.account_type,
-                prior_year_end_balance=beginning[a.id],
+                prior_year_end_balance=prior_year_end_balances[a.id],
                 workplace_plan_rmd=a.workplace_plan_rmd,
             )
             for a in accounts.values()

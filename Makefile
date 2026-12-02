@@ -23,3 +23,6 @@ verify-api-docs:
 	python scripts/api_docs_workflow.py verify $(if $(filter 1,$(BROWSER_ATTESTED)),--browser-attested)
 review-api-docs:
 	python scripts/api_docs_workflow.py review
+
+start-engineer:
+	.venv/bin/python scripts/start_engineering.py

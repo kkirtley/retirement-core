@@ -179,8 +179,8 @@ items beyond the ordinary-income projection's scope.
 
 Executable tests now cover `readiness-evidence`, `rule-horizon`,
 `adaptive-spending`, `reserve-and-conversion-backoff`,
-`spousal-and-survivor-transition`, and `self-employment-settlement`. The remaining catalog cases continue to specify
-future behavior.
+`spousal-and-survivor-transition`, `self-employment-settlement`, and
+`partial-year-rmd-and-qcd`. The remaining catalog cases specify future behavior.
 
 The [development cases](../examples/synthetic_household_development_cases.json)
 specify concrete inputs, expected outcomes, and a counterexample for each gap.
@@ -201,3 +201,25 @@ when implementing statutory calculation behavior. While a case is blocked,
 assert its current error where the existing schema can represent its inputs.
 Once implemented, add an executable test for its expected result and
 counterexample and retire any corresponding assertion for the old blocker.
+
+### Partial-year RMD and QCD reconciliation
+
+The [catalog regression](../tests/test_partial_year_rmd_and_qcd.py) replays the
+May 15 IRA debit as a $270 checking deposit and $30 federal withholding. It
+replays the May 20 $200 direct QCD separately. At the July 1 cutover, checking
+holds $270, the IRA holds $25,000, and the former-employer Traditional 401(k)
+holds $25,500.
+
+Each $25,500 prior December 31 balance divided by the catalog's 25.5 produces
+a $1,000 obligation. The 2026 versioned rules also use 25.5 for this owner's
+age. The May IRA distributions satisfy $500 of the IRA obligation. Neither
+May payment satisfies the workplace obligation. On November 15 the projection
+posts $500 from the IRA and $1,000 from the Traditional 401(k).
+
+Full-year federal AGI is $1,800, including the $300 historical taxable
+distribution and the $1,500 generated payments. The $200 qualified gift uses
+$200 of the owner's annual QCD limit and is excluded from AGI. With no other
+income, the federal liability is $0 and the $30 withholding produces one $30
+refund. The two generated payments and refund increase checking by $1,530
+from July 1 to year-end. Checking ends at $1,800, and the two retirement
+accounts end at $24,500 each. See the [dated projection inputs](calculators.md).

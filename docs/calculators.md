@@ -46,9 +46,12 @@ transaction and explicit `dated_receipts` on scheduled income. Receipt cash,
 taxable amounts and withholding must reconcile to the resolved year totals.
 Social Security posts by receipt month. On the same date ordinary income posts
 before Social Security, then Medicare, then declared transactions in input order.
-On the period's last day generated RMD/QCD posts before those same-day entries;
-tax settlement posts last. A dated conversion or rollover is rejected if it
-precedes an outstanding modeled RMD for that owner. Medicare posts one full
+Generated IRA and Traditional 401(k) RMDs and planned QCDs post on the
+period's last day by default. Set `plan.rmd_qcd_payment_dates_by_year`, for
+example `{"2026": "2026-11-15"}`, to choose a date in the plan for that year.
+The engine processes these payments before other entries on the selected day.
+Tax settlement posts at period end. A dated conversion or rollover is rejected
+if it precedes a modeled RMD obligation for that owner. Medicare posts one full
 charge per covered month: first on the later of enrollment and period start,
 then on the first of each subsequent month by default. For known dates, use
 `plan.medicare.billing_dates_by_owner[owner].part_b_by_year` or `part_d_by_year`.
@@ -68,23 +71,44 @@ annual plans continue to interpret an omitted basis as gross.
 The engine still applies investment growth to opening balances before postings;
 it does not accrue returns between dated events. Optional `plan.opening_history`
 reconciles the prior December 31 balances plus actual postings before the projection
-start date to the supplied opening balances. It reports the replay separately and
-does not post historical activity again. It is a balance check, not a tax or RMD
-classification by itself. In partial first years with dated mode, optional
-`opening_history.income_tax_by_source` can tie continuing income's pre-start
-taxable amount and withholding plus future receipts to a full-year override.
-The override's spendable cash is post-start only. Income that ended before the
-start date, prior Social Security and other distributions, YTD RMD forecast integration,
-flexible RMD payment dates and actual premium billing remain outside
-this feature's scope. The standalone RMD audit does not classify distributions,
-QCDs, or withholding or verify the postings against bank statements. The forecast
-has one opt-in exception to the partial-year RMD guard: `opening_history.fully_taxable_ira_rmd_posting_ids`
-lists reconciled Traditional IRA-to-cash postings explicitly confirmed to be fully
-taxable gross distributions with no withholding. The forecast uses the prior
-December 31 balance, posts only the residual requirement, and includes the prior
-distribution in federal AGI without posting cash again. This path requires dated
-mode through at least December 31, no Traditional 401(k), and no QCD, Social Security
-or state tax. An empty list explicitly declares no pre-start IRA distributions.
+start date to the supplied opening balances. The opening audit reports those
+movements separately from projected cash activity. In partial first years with
+dated mode, optional `opening_history.income_tax_by_source` can tie continuing
+income's pre-start taxable amount and withholding plus future receipts to a
+full-year override.
+The override's spendable cash is post-start only.
+
+Use `opening_history.ira_activity` to classify partial-year opening IRA activity.
+
+- Each `rmd_distributions` record supplies `owner_id`, `gross_taxable`, and
+  `cash_posting_id` for the IRA-to-cash net deposit. If federal withholding
+  applies, `federal_withholding_posting_id` references a separate external debit
+  from the same IRA on the same date. The statement gross must equal the deposit
+  plus withholding. Federal AGI includes the gross and settlement credits the
+  withholding once.
+- Each `qualified_charitable_distributions` record supplies `owner_id` and
+  `posting_id` for a caller-confirmed qualified direct distribution to charity.
+  The posting debits the owner's eligible Traditional IRA and has no plan
+  destination. The engine checks age on the payment date and the owner's
+  annual exclusion limit. The qualified amount is excluded from federal AGI,
+  reduces the owner's remaining QCD exclusion, and counts toward the annual
+  giving target and eligible IRA RMD.
+
+The forecast uses prior December 31 balances and generates the residual
+payments. The IRA obligation group's `ytd_paid` includes gross IRA RMDs and
+the eligible historical QCD credit. The annual federal AGI components retain
+the historical posting IDs. Annual projected cash and RMD/QCD posting totals
+reflect transactions from the plan start onward.
+
+This audit requires dated mode through December 31 of the first year and
+supports federal-only settlement without Social Security. It supports a separate
+Traditional 401(k) obligation when the opening history has zero pre-start
+workplace debits. Every pre-start Traditional IRA debit must reference distinct
+evidence. Use empty activity lists to declare zero pre-start IRA debits.
+`opening_history.fully_taxable_ira_rmd_posting_ids` remains available for IRA-only
+plans without QCDs. Those postings represent fully taxable gross cash distributions
+with zero withholding, and an empty list explicitly declares zero pre-start
+distributions. Supply one IRA evidence format per plan.
 
 ### Scheduled debt payments
 

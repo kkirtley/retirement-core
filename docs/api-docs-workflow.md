@@ -57,3 +57,86 @@ including the WSL standalone shim, or from `RETIREMENT_CODEX_BINARY`. They pass
 the selected profile and its inherited definitions together. Each smoke-tests
 shell access under those permissions before opening the chat. Engineering
 keeps the Makefile read-only.
+
+## Verify the partial-year RMD and QCD case
+
+Run from the repository root in a normal WSL terminal with the project's
+Python 3.14 `.venv`, development dependencies, Git, Make, and native Codex.
+Use the reviewed synthetic checkout with no local `.env`. Git must ignore
+`scenarios/private/`, `.pytest_cache/`, and
+`docs/agent-handoffs/generated/`.
+
+```bash
+.venv/bin/python scripts/partial_year_rmd_qcd_workflow.py
+```
+
+The command runs automation, derives blind independent expectations, and
+compares those expectations with the observations. It holds one local lock
+across all three stages and stops at the first failure or blocker.
+
+Automation reads the original case from Git revision `856fbd8`. It runs
+`tests/test_partial_year_rmd_and_qcd.py` for the opening QCD limit and other
+financial regressions, then reruns `make pre`. It takes line counts from a
+fresh coverage file and checks `100 * covered >= 95 * total`. It sends the
+positive request and the original wrong-owner QCD, duplicate cash posting,
+and net-as-gross variants to `POST /api/v1/runs`. The checks cover the dated
+residual distributions, opening and ending balances, AGI and withholding,
+cash reconciliation, and the absence of reposted opening activity. It also
+records the inputs and API outcomes for the enacted 2026 owner QCD limit,
+one cent above the limit, and historical gifts that reduce the remaining
+limit or annual target, including a target reduction to zero.
+
+The browser step starts a temporary API server on an ephemeral IPv4 loopback
+port. A local HTML page uses a same-origin POST to the real projection route,
+and the workflow checks the response rendered by headless Chromium against
+the direct API observations. The packet records the browser-observed page
+and response URLs, request method, and HTTP status. Both URLs must match the
+temporary loopback server. The page has no external assets. Its content
+security policy permits only the inline harness and same-origin connections,
+and Chromium starts with background networking disabled and an offline proxy
+for non-loopback requests. This check uses a fresh disposable browser profile.
+
+The browser can be Linux Chromium, Chrome, or Edge on `PATH`, or Windows
+Chrome or Edge via WSL interop. Windows use requires a mounted Windows drive,
+`cmd.exe`, `wslpath`, a writable Windows `TEMP`, and Windows-to-WSL
+localhost forwarding. Use `--browser /path/to/executable` or set
+`RETIREMENT_BROWSER` if detection misses your installation. A missing browser,
+a loopback permission error, or unavailable forwarding yields `BLOCKED`.
+
+Automation prints the candidate SHA-256, the API and browser statuses, and
+the line coverage status and counts. It writes selected synthetic observations
+and check results to
+`.pytest_cache/partial-year-rmd-and-qcd/evidence.json`. The SHA-256 binds
+HEAD, the index, and Git-visible file content and modes, including unstaged
+and nonignored untracked files. The workflow checks it before and after
+verification. A new run replaces the previous record before it starts and
+invalidates the prior derivation and verdict. Keep the record local. It
+contains no raw command output.
+
+Both independent stages use fresh Codex sessions with the named
+`independent-verifier` instructions and a scoped read-only
+`retirement-review` profile. The first stage receives the original catalog
+case and acceptance criteria in
+`docs/agent-handoffs/generated/partial-year-rmd-and-qcd-criteria.json`.
+The launcher checks that the criteria are read-only and that implementation
+files, Git metadata, and the evidence directory are inaccessible. The first
+stage records a structured independent derivation bound to the tested
+fingerprint. The second stage requires that derivation and passes it with
+the sanitized observations to a fresh verifier. Each stage recomputes the
+fingerprint immediately before invoking Codex and after it returns.
+
+The review writes `verdict.json` next to the evidence, with the independent
+`PASS`, `FAIL`, or `BLOCKED` verdict and the separate Codex process exit
+code. A zero Codex exit without a usable structured response is `BLOCKED`.
+The workflow command exits 0 for `PASS`, 1 for `FAIL`, and 2 for `BLOCKED`.
+The owner records final acceptance.
+
+To diagnose one stage at a time, run these commands in order. Each command
+acquires the lock for its own stage, and both review stages require current,
+passing automation evidence.
+
+```bash
+.venv/bin/python scripts/partial_year_rmd_qcd_workflow.py verify
+.venv/bin/python scripts/partial_year_rmd_qcd_workflow.py expectations
+.venv/bin/python scripts/partial_year_rmd_qcd_workflow.py review
+```

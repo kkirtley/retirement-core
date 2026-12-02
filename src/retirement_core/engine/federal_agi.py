@@ -245,7 +245,11 @@ def build_annual_federal_agi(
                             included_in_irmaa_magi=False,
                             source_account_id=entry.source_account_id,
                             source_transaction_ids=(entry.transaction_id,),
-                            provenance="QCD excluded from federal AGI and IRMAA MAGI",
+                            provenance=(
+                                "reconciled opening QCD excluded from federal AGI and IRMAA MAGI"
+                                if entry.is_opening_actual
+                                else "QCD excluded from federal AGI and IRMAA MAGI"
+                            ),
                         )
                     )
 
