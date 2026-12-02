@@ -6,8 +6,10 @@ from retirement_core.domain.models import (
     AccountInput,
     AnnualAccountResult,
     AnnualRmdQcdResult,
+    IncomeReceiptInput,
     TransactionLedgerEntry,
 )
+from retirement_core.domain.opening import OpeningIncomeTaxRecord
 
 RECONCILIATION_TOLERANCE = Decimal("0.01")
 
@@ -147,6 +149,21 @@ def reconcile_household_cash(
         raise ValueError(
             f"Household cash flow failed reconciliation: expected {expected}, actual {cash_surplus}"
         )
+
+
+def dated_income_totals(
+    receipts: Sequence[IncomeReceiptInput], prior: OpeningIncomeTaxRecord | None
+) -> tuple[Decimal, Decimal, Decimal, Decimal]:
+    zero = Decimal("0")
+    return (
+        sum((item.spendable_cash for item in receipts), zero),
+        sum((item.taxable_amount for item in receipts), zero)
+        + (prior.taxable_amount if prior else zero),
+        sum((item.federal_withholding for item in receipts), zero)
+        + (prior.federal_withholding if prior else zero),
+        sum((item.state_withholding for item in receipts), zero)
+        + (prior.state_withholding if prior else zero),
+    )
 
 
 def calculate_growth(

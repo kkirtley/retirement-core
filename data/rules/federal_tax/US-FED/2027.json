@@ -1,9 +1,9 @@
 {
-  "dataset_id": "US-FED-2027-v1",
+  "dataset_id": "US-FED-2027-v2",
   "dataset_type": "federal_tax",
   "jurisdiction": "US-FED",
   "tax_year": 2027,
-  "version": "1",
+  "version": "2",
   "status": "enacted",
   "values": {
     "filing_statuses": {
@@ -25,6 +25,25 @@
           "second_tier_rate": "0.85",
           "maximum_taxable_rate": "0.85"
         }
+      },
+      "single": {
+        "standard_deduction": "16600.00",
+        "ordinary_income_brackets": [
+          {"lower_bound": "0.00", "upper_bound": "12800.00", "rate": "0.10"},
+          {"lower_bound": "12800.00", "upper_bound": "52025.00", "rate": "0.12"},
+          {"lower_bound": "52025.00", "upper_bound": "109125.00", "rate": "0.22"},
+          {"lower_bound": "109125.00", "upper_bound": "208325.00", "rate": "0.24"},
+          {"lower_bound": "208325.00", "upper_bound": "264550.00", "rate": "0.32"},
+          {"lower_bound": "264550.00", "upper_bound": "661375.00", "rate": "0.35"},
+          {"lower_bound": "661375.00", "upper_bound": null, "rate": "0.37"}
+        ],
+        "social_security_taxation": {
+          "base_amount": "25000.00",
+          "adjusted_base_amount": "34000.00",
+          "first_tier_rate": "0.50",
+          "second_tier_rate": "0.85",
+          "maximum_taxable_rate": "0.85"
+        }
       }
     }
   },
@@ -32,8 +51,8 @@
     "publisher": "Internal Revenue Service",
     "source_title": "Revenue Procedure 2026-35",
     "source_url": "https://www.irs.gov/pub/irs-drop/rp-26-35.pdf",
-    "source_reference": "Sections 3.01 Table 1 and 3.15(1)",
-    "retrieved_at": "2026-11-29",
+    "source_reference": "Sections 3.01 Tables 1 and 3 and 3.15(1)",
+    "retrieved_at": "2026-12-02",
     "effective_date": "2027-01-01",
     "additional_sources": [
       {

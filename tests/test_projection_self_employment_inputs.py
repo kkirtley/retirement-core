@@ -55,7 +55,7 @@ def test_self_employment_resolves_typed_base_then_projection_fails_closed() -> N
     assert resolved.self_employment_tax_base is not None
     assert resolved.self_employment_tax_base.net_business_profit == Decimal("1000")
     assert resolved.taxable_amount == Decimal("1000")
-    with pytest.raises(ValueError, match="projection integration is not implemented"):
+    with pytest.raises(ValueError, match="requires an explicit self-employment tax rule dataset"):
         run_projection(request)
 
 
@@ -275,7 +275,7 @@ def test_complete_partial_year_w2_and_self_employment_overrides_reach_safety_gat
         "2026-07-01",
         "2026-12-31",
     )
-    with pytest.raises(ValueError, match="projection integration is not implemented"):
+    with pytest.raises(ValueError, match="requires an explicit self-employment tax rule dataset"):
         run_projection(request)
 
 
@@ -299,7 +299,7 @@ def test_partial_year_override_is_exact_and_midyear_source_is_not_preexisting() 
     resolved = _resolve_annual_income(request, 2026)[0]
     assert resolved.taxable_amount == Decimal("1200")
     assert resolved.spendable_cash_amount == Decimal("345")
-    with pytest.raises(ValueError, match="projection integration is not implemented"):
+    with pytest.raises(ValueError, match="requires an explicit self-employment tax rule dataset"):
         run_projection(request)
 
     starts_midyear = _plan(_self_employment(start_date="2026-08-01"), "2026-07-01", "2026-12-31")

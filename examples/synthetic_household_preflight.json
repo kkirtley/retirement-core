@@ -1,0 +1,45 @@
+{
+  "opening_balances": {
+    "source_id": "fictional-opening-statements",
+    "as_of": "2026-03-01",
+    "balances": {
+      "a-checking": "150.00",
+      "b-reserve": "30.00",
+      "a-ira": "10000.00",
+      "a-roth": "0.00"
+    }
+  },
+  "account_mapping": {
+    "source_id": "fictional-account-register",
+    "accounts": {
+      "a-checking": {"owner_id": "a", "account_type": "cash"},
+      "b-reserve": {"owner_id": "b", "account_type": "cash"},
+      "a-ira": {"owner_id": "a", "account_type": "traditional_ira"},
+      "a-roth": {"owner_id": "a", "account_type": "roth_ira"}
+    }
+  },
+  "payroll": {
+    "synthetic-w2": {
+      "source_id": "synthetic-pay-register",
+      "pre_start_cash": "50.00",
+      "taxable_amount": "55.00",
+      "federal_withholding": "5.00",
+      "state_withholding": "0.00",
+      "posting_ids": ["synthetic-opening-payroll"]
+    }
+  },
+  "debt": {
+    "source_id": "fictional-lender-schedule",
+    "as_of": "2026-03-01",
+    "opening_principal": {"synthetic-loan": "1000.00"},
+    "payments": {
+      "synthetic-loan-payment": {
+        "debt_id": "synthetic-loan",
+        "posting_date": "2026-03-01",
+        "source_account_id": "a-checking",
+        "principal": "40.00",
+        "interest": "5.00"
+      }
+    }
+  }
+}

@@ -18,10 +18,16 @@ taxable portion enters Missouri AGI but is excluded from the private-retirement
 subtraction under the rollover rule in RSMo 143.124. Review this classification if
 Missouri DOR publishes conversion-specific guidance.
 
-The 2026 and 2027 federal-tax datasets contain verified married-filing-jointly standard-deduction
-and ordinary-income bracket values from IRS Revenue Procedures 2025-32 and 2026-35, plus Social
-Security taxation thresholds and rates from 26 U.S.C. Section 86. Other filing statuses
+The 2026 and 2027 federal-tax datasets contain standard deductions and ordinary-income
+brackets for married filing jointly and single from IRS Revenue Procedures 2025-32 and
+2026-35, plus Social Security taxation thresholds and rates from 26 U.S.C. Section 86. Other filing statuses
 and federal-tax features are not yet implemented.
+
+Federal QBI datasets cover 2026 and 2027 for joint and single filers.
+They record the section 199A deduction and wage/property rates, the annual
+income phase-in limits, and the active-business minimum and qualifying
+income floor. Preflight requires these datasets for calculated deductions.
+A confirmed amount is supplied directly on the plan.
 
 Medicare premium years 2026 and 2027 contain the published full Part B premium
 and Part B/Part D IRMAA tables for single and joint filers. Part D plan premiums

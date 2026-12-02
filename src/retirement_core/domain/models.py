@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
+from itertools import pairwise
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -29,6 +30,12 @@ from retirement_core.domain.enums import (
 from retirement_core.domain.federal_liability import FederalTaxLiabilityResult
 from retirement_core.domain.medicare import AnnualIrmaaResult, MedicarePlanInput
 from retirement_core.domain.opening import OpeningHistory, OpeningReconciliation
+from retirement_core.domain.qbi import AnnualQbiInput, QbiDeductionResult
+from retirement_core.domain.roth_backoff import (
+    RothConversionBackoffInput,
+    RothConversionBackoffResult,
+)
+from retirement_core.domain.spending_policy import AdaptiveSpendingInput, AnnualSpendingPolicyResult
 from retirement_core.domain.tax import AnnualFederalAgiResult
 
 NonNegativeMoney = Annotated[Decimal, Field(ge=0, decimal_places=2)]
@@ -93,6 +100,11 @@ class AccountInput(BaseModel):
         return self
 
 
+def validate_last_entitlement_month(claim_date: date, last_month: date | None) -> None:
+    if last_month is not None and (last_month.day != 1 or last_month < claim_date.replace(day=1)):
+        raise ValueError("Last entitlement month must be a month start on or after the claim month")
+
+
 class SocialSecurityInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: str
@@ -107,6 +119,12 @@ class SocialSecurityInput(BaseModel):
     annual_cola: Percent = Decimal("0")
     receipt_lag_months: Literal[0, 1] = 1
     destination_account_id: str
+    last_entitlement_month: date | None = None
+
+    @model_validator(mode="after")
+    def validate_entitlement_period(self) -> SocialSecurityInput:
+        validate_last_entitlement_month(self.claim_date, self.last_entitlement_month)
+        return self
 
 
 class AssumptionSource(BaseModel):
@@ -422,11 +440,29 @@ class AnnualTransactionInput(BaseModel):
         return self
 
 
+def _validate_adaptive_spending(
+    policy: AdaptiveSpendingInput, transactions: list[AnnualTransactionInput]
+) -> None:
+    selected = [item for item in transactions if item.id in policy.discretionary_transaction_ids]
+    ids = {item.id for item in selected}
+    if (
+        ids != policy.discretionary_transaction_ids
+        or len(ids) != len(selected)
+        or any(item.transaction_type is not TransactionType.SPENDING for item in selected)
+    ):
+        raise ValueError("Adaptive spending requires unique IDs of declared spending transactions")
+    if any(item.year - 1 not in policy.observed_annual_returns for item in selected):
+        raise ValueError("Adaptive spending requires the observed prior-year return for each year")
+
+
 class PlanInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     schema_version: str = "1.0"
     household_name: str
     filing_status: FilingStatus
+    filing_status_by_year: dict[int, FilingStatus] = Field(default_factory=dict)
+    federal_filer_by_year: dict[int, str] = Field(default_factory=dict)
+    qbi_by_year: dict[int, AnnualQbiInput] = Field(default_factory=dict)
     start_date: date
     end_date: date
     opening_history: OpeningHistory | None = None
@@ -437,6 +473,8 @@ class PlanInput(BaseModel):
     income: list[IncomeInput] = Field(default_factory=list)
     transactions: list[AnnualTransactionInput] = Field(default_factory=list)
     giving_policy: GivingPolicyInput = Field(default_factory=GivingPolicyInput)
+    adaptive_spending: AdaptiveSpendingInput | None = None
+    roth_conversion_backoff: RothConversionBackoffInput | None = None
     federal_tax_payment_account_id: str | None = None
     state_residency: StateResidencyInput | None = None
     missouri_tax_payment_account_id: str | None = None
@@ -448,6 +486,8 @@ class PlanInput(BaseModel):
 
     @model_validator(mode="after")
     def validate_plan_schedule(self) -> PlanInput:
+        if self.adaptive_spending is not None:
+            _validate_adaptive_spending(self.adaptive_spending, self.transactions)
         debt_ids = {debt.id for debt in self.debts}
         if len(debt_ids) != len(self.debts):
             raise ValueError("Debt IDs must be unique")
@@ -458,6 +498,10 @@ class PlanInput(BaseModel):
             raise ValueError("Debt payments must reference a known debt")
         if self.start_date > self.end_date:
             raise ValueError("Plan start_date cannot follow end_date")
+        if any(
+            year < self.start_date.year or year > self.end_date.year for year in self.qbi_by_year
+        ):
+            raise ValueError("QBI years must be inside the projection")
         people = {person.id: person for person in self.people}
         if len(people) != len(self.people):
             raise ValueError("Person IDs must be unique")
@@ -511,7 +555,7 @@ class PlanInput(BaseModel):
             partial_first_year_source = (
                 (self.start_date.month != 1 or self.start_date.day != 1)
                 and income.start_date < self.start_date
-                and _income_active_on(income, self.start_date, people)
+                and income_active_on(income, self.start_date, people)
             )
             if partial_first_year_source:
                 override = income.annual_overrides.get(self.start_date.year)
@@ -528,7 +572,97 @@ class PlanInput(BaseModel):
                         f"Self-employment income {income.id} requires an annual tax-base "
                         f"override for partial first projection year {self.start_date.year}"
                     )
+        if self.roth_conversion_backoff is not None:
+            self._validate_conversion_backoff(self.roth_conversion_backoff)
+        self._validate_filing_years(set(people))
+        self._validate_benefit_periods()
         return self
+
+    def has_self_employment_for(self, year: int) -> bool:
+        period_start = max(self.start_date, date(year, 1, 1))
+        period_end = min(self.end_date, date(year, 12, 31))
+        people = {person.id: person for person in self.people}
+        return any(
+            income.income_type is IncomeType.SELF_EMPLOYMENT_NET_INCOME
+            and (first_day := max(period_start, income.start_date)) <= period_end
+            and income_active_on(income, first_day, people)
+            for income in self.income
+        )
+
+    def filing_status_for(self, year: int) -> FilingStatus:
+        return self.filing_status_by_year.get(year, self.filing_status)
+
+    def federal_filer_for(self, year: int) -> str | None:
+        if self.filing_status_for(year) is not FilingStatus.SINGLE:
+            return None
+        if len(self.people) == 1:
+            return self.people[0].id
+        return self.federal_filer_by_year.get(year)
+
+    def _validate_filing_years(self, people: set[str]) -> None:
+        years = range(self.start_date.year, self.end_date.year + 1)
+        if (self.filing_status_by_year.keys() | self.federal_filer_by_year.keys()) - set(years):
+            raise ValueError("Filing status and filer overrides must be inside the projection")
+        if any(
+            self.filing_status_for(year) is not FilingStatus.SINGLE or owner not in people
+            for year, owner in self.federal_filer_by_year.items()
+        ):
+            raise ValueError("A federal filer override requires single status and a known person")
+        if any(
+            self.filing_status_for(year) is FilingStatus.SINGLE
+            and self.federal_filer_for(year) is None
+            for year in years
+        ):
+            raise ValueError("Single filing requires one identified federal filer for that year")
+
+    def _validate_benefit_periods(self) -> None:
+        bounded_owners = {
+            item.owner_id
+            for item in self.social_security
+            if item.last_entitlement_month is not None
+            or item.benefit_subtype
+            in {
+                SocialSecurityBenefitSubtype.SPOUSAL,
+                SocialSecurityBenefitSubtype.SURVIVOR,
+            }
+        }
+        for owner in bounded_owners:
+            periods = sorted(
+                (item for item in self.social_security if item.owner_id == owner),
+                key=lambda item: item.claim_date,
+            )
+            if any(
+                first.last_entitlement_month is None
+                or first.last_entitlement_month >= following.claim_date.replace(day=1)
+                for first, following in pairwise(periods)
+            ):
+                raise ValueError("Confirmed Social Security benefit periods for one owner overlap")
+
+    def _validate_conversion_backoff(self, policy: RothConversionBackoffInput) -> None:
+        matches = [item for item in self.transactions if item.id == policy.transaction_id]
+        if len(matches) != 1 or matches[0].transaction_type is not TransactionType.ROTH_CONVERSION:
+            raise ValueError("Conversion backoff requires one declared Roth conversion transaction")
+        conversion = matches[0]
+        if conversion.amount <= 0 or (
+            conversion.taxable_amount is not None and conversion.taxable_amount != conversion.amount
+        ):
+            raise ValueError("Conversion backoff requires a positive, fully taxable conversion")
+        if any(amount >= conversion.amount for amount in policy.fallback_amounts):
+            raise ValueError("Fallback conversion amounts must be below the requested amount")
+        if not self.start_date.year <= conversion.year <= self.end_date.year or (
+            self.end_date < date(conversion.year, 12, 31)
+        ):
+            raise ValueError(
+                "Conversion backoff requires a projection through the conversion year-end"
+            )
+        cash_owners = {
+            account.owner_id
+            for account in self.accounts
+            if account.account_type is AccountType.CASH
+        }
+        owners = {person.id for person in self.people} & cash_owners
+        if policy.owner_cash_reserves.keys() - owners:
+            raise ValueError("Cash reserve owners must each have a plan cash account")
 
 
 class RunOptions(BaseModel):
@@ -587,8 +721,10 @@ class AnnualHouseholdResult(BaseModel):
     cash_withdrawals: Decimal = Decimal("0")
     medicare_costs: Decimal = Decimal("0")
     cash_surplus: Decimal
+    adaptive_spending: AnnualSpendingPolicyResult | None = None
     federal_agi_result: AnnualFederalAgiResult | None = None
     federal_tax_result: FederalIncomeTaxResult | None = None
+    qbi_deduction: QbiDeductionResult | None = None
     federal_tax_liability_result: FederalTaxLiabilityResult | None = None
     social_security_benefits: tuple[AnnualSocialSecurityBenefit, ...] = ()
     social_security_taxation: SocialSecurityTaxationResult | None = None
@@ -771,7 +907,7 @@ class TransactionLedgerEntry(BaseModel):
     rmd_obligation_group_type: RmdObligationGroupType | None = None
 
 
-def _income_active_on(
+def income_active_on(
     income: IncomeInput,
     on_date: date,
     people: dict[str, PersonInput],
@@ -796,6 +932,7 @@ class ProjectionResult(BaseModel):
     plan_schema_version: str
     scenario_id: str
     opening_reconciliation: OpeningReconciliation | None = None
+    roth_conversion_backoff: RothConversionBackoffResult | None = None
     annual_debts: tuple[AnnualDebtResult, ...] = ()
     annual_accounts: list[AnnualAccountResult]
     annual_household: list[AnnualHouseholdResult]

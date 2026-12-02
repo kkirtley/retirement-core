@@ -41,6 +41,19 @@ implemented.
   credentials, virtual environments, caches, and local output out of Git.
   External transmission and telemetry require explicit approval.
 
+## Developer API contract
+
+- Keep Swagger UI at `/docs` usable in supported development environments. Maintain
+  the generated OpenAPI contract with stable operation IDs, summaries, typed inputs
+  and outputs, status and error responses, applicable access requirements, and
+  synthetic examples. Document the quick start and material compatibility effects.
+- Keep docs and behavior in the same change. Check the generated schema, exercise
+  the documented example through the API, and validate Swagger UI in a browser.
+- Apply version-appropriate best practices to every language, framework, and tool
+  used. Follow local conventions and configured quality gates, and verify unfamiliar
+  or version-sensitive behavior against official documentation in an authorized
+  research context.
+
 ## Financial correctness
 
 - Use `Decimal` for financial values and preserve established precision and

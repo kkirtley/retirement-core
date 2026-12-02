@@ -65,7 +65,6 @@
         "net_federal_tax_payment_after_base_withholding": "129.29",
         "ending_checking": "1909.81"
       },
-      "current_api_error": "self_employment_not_integrated",
       "counterexample": "Remove the W-2 payroll bases or supply a negative profit. Reject the incomplete or unsupported input before posting cash."
     },
     {

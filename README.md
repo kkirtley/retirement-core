@@ -44,7 +44,8 @@ Traditional 401(k) RMD distributions, 2026 Missouri retirement-income tax within
 documented scope, and Medicare Part B, Part D, and IRMAA cash-flow integration.
 
 Medicare/IRMAA uses premium-year datasets and a two-year MAGI lookback. Federal
-ordinary-income rules cover 2026 and 2027 MFJ; the 2026 Missouri dataset is provisional.
+ordinary-income rules cover married filing jointly and single for 2026 and 2027.
+The 2026 Missouri dataset is provisional.
 Other tax or premium years need an explicit matching dataset. Traditional 401(k) RMDs intentionally fail closed
 for Missouri until a versioned Missouri classification is added.
 
@@ -54,8 +55,14 @@ and growth before transactions. Household cash reconciliation includes income, c
 withdrawals, tax refunds, spending, contributions, additional tax payments, and
 Medicare costs.
 
-Not yet implemented: self-employment/payroll/QBI mechanics, survivor or spousal
-Social Security switching, Roth-conversion optimization, first-RMD deferral,
+Federal projection supports regular self-employment tax using calendar-year payroll
+bases where W-2 wages are present. The current rules cover 2026. Additional Medicare
+Tax settlement, estimated payments, and state self-employment tax remain open.
+Annual federal taxable income can include a calculated QBI deduction or a
+confirmed amount supplied by the plan.
+
+Not yet implemented: full payroll modeling, automatic survivor or spousal
+Social Security entitlement calculations, Roth-conversion optimization, first-RMD deferral,
 stochastic/Monte Carlo modeling, frontend applications, and reporting exports.
 
 The [calculator API guide](docs/calculators.md) explains the standalone endpoints,
@@ -96,9 +103,28 @@ python -m venv .venv
 .venv\Scripts\python.exe -m pytest --cov=retirement_core
 ```
 
-For a smoke test, POST [baseline_plan.json](examples/baseline_plan.json) to
+## Developer API documentation
+
+Open [Swagger UI](http://localhost:8000/docs) after starting the API. The
+[OpenAPI schema](http://localhost:8000/openapi.json) is generated from the service's
+route metadata and models. A deployment can use a different API prefix or require
+access at its network boundary. Use synthetic inputs in interactive docs.
+
+In Swagger UI, run **health** first, then **calculations → Calculate account
+growth**. Choose **Try it out**, keep the example, and execute it. The result is
+`{"growth":"50.00","ending_balance":"1050.00"}`. The **plans** and **runs**
+operations also provide examples you can execute without household data.
+
+For a fuller smoke test, POST [baseline_plan.json](examples/baseline_plan.json) to
 `/api/v1/runs`. [unsupported_tax_year.json](examples/unsupported_tax_year.json)
-should return HTTP 422 with `missing_federal_rules` for 2033.
+should return HTTP 422 with `missing_federal_rules` for 2033. A 422 with a
+`detail` array describes request validation. A 422 with a `detail` object gives
+the calculation error code, message, and any related year or input identifiers.
+
+When changing API behavior, update the route metadata, schemas, and applicable
+examples in the same change. Run `pytest tests/test_api.py tests/test_calculator_api.py`
+and `make pre`. In a running development instance, open `/docs`, confirm that
+the schema loads, and execute the growth example in Swagger UI.
 
 ## Tests
 

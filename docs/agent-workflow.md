@@ -111,3 +111,45 @@ hold if a required check fails, aggregate line coverage is below 95%, or a
 permission or evidence question remains open. Return failures to the Engineer
 under the same task ID and send unresolved decisions to the owner. The owner
 records the final acceptance decision.
+
+## Validate and review API documentation
+
+Keep the engineering and review sessions in the same WSL-connected VS Code
+window. Run the commands from the repository root with the approved Python 3.14
+virtual environment activated. The candidate must be in a reviewed synthetic
+checkout with the API documentation changes and without a local `.env` file.
+
+Run `make verify-api-docs` in the engineering terminal or the authorized
+engineering Codex chat. It runs the targeted API tests and `make pre`, calculates
+the line coverage from that run, and exercises the application using in-process
+HTTP requests. The generated record includes a reduced OpenAPI inventory,
+synthetic HTTP results including plan preflight, and a fingerprint of the
+tested revision and local
+candidate files. It writes `docs/agent-handoffs/generated/API-DOCS-01.json`
+locally. The generated directory is ignored by Git.
+
+Use `make run` from an approved local terminal to open a test server if one is
+needed. In a browser, open `http://127.0.0.1:8000/docs`, confirm Swagger loads the
+schema, and execute the built-in growth example. The expected HTTP 200 response
+reports `growth` of `50.00` and an `ending_balance` of `1050.00`. After observing
+that result on the same candidate, the owner can record the browser check when
+running the validation command.
+
+```bash
+make verify-api-docs BROWSER_ATTESTED=1
+make review-api-docs
+```
+
+Without the owner attestation, the evidence is recorded as blocked. The
+automated HTTP probe does not record a browser pass. The review launcher
+refuses missing, stale, or blocked evidence and then opens a separate
+`retirement-review` Codex session with the verifier prompt already loaded.
+Run the review launcher from the WSL terminal so it starts a separate parent
+session. It resolves the native Linux Codex executable from `PATH` or
+`RETIREMENT_CODEX_BINARY` and replaces the version-specific extension binary
+grant for that launch only. Confirm the effective review profile before the
+verifier reads the packet. Project and global permissions remain in effect.
+
+Within one engineering Codex chat, any subagent shares the engineering
+session's permissions. Use the separate review launch to enforce the read-only
+boundary. The owner retains the final acceptance decision.

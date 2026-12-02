@@ -52,20 +52,24 @@ class CalculatorModel(BaseModel):
 
 
 class RuleResult[T](CalculatorModel):
-    dataset_id: str
-    dataset_status: DatasetStatus
-    calculation: T
+    dataset_id: str = Field(description="Identifier of the rule dataset used.")
+    dataset_status: DatasetStatus = Field(description="Published status of the rule dataset.")
+    calculation: T = Field(description="Result specific to this calculator.")
 
 
 class GrowthInput(CalculatorModel):
-    starting_balance: NonNegativeMoney
-    annual_return: InvestmentReturnRate
-    growth_fraction: Percent = Decimal("1")
+    starting_balance: NonNegativeMoney = Field(description="Starting account balance in USD.")
+    annual_return: InvestmentReturnRate = Field(
+        description='Annual return as a fraction. Use "0.10" for 10%.'
+    )
+    growth_fraction: Percent = Field(
+        default=Decimal("1"), description="Fraction of a year to apply, from 0 to 1."
+    )
 
 
 class GrowthResult(CalculatorModel):
-    growth: Decimal
-    ending_balance: Decimal
+    growth: Decimal = Field(description="Change in balance in USD. May be negative.")
+    ending_balance: Decimal = Field(description="Starting balance plus growth in USD.")
 
 
 class FederalRuleInput(CalculatorModel):
@@ -74,14 +78,18 @@ class FederalRuleInput(CalculatorModel):
 
 
 class FederalOrdinaryTaxInput(FederalRuleInput):
-    ordinary_income: NonNegativeMoney
+    ordinary_income: NonNegativeMoney = Field(
+        description="Already-assembled gross ordinary income in USD, before the deduction."
+    )
 
 
 class RothConversionInput(FederalOrdinaryTaxInput):
     source: AccountInput
     destination: AccountInput
     amount: NonNegativeMoney
-    taxable_amount: NonNegativeMoney | None = None
+    taxable_amount: NonNegativeMoney | None = Field(
+        default=None, description="Taxable portion in USD. Defaults to the full conversion amount."
+    )
 
 
 class RothConversionResult(CalculatorModel):
@@ -125,7 +133,9 @@ class QcdInput(RmdInput):
     distribution_date: date
     available_balances: dict[str, NonNegativeMoney]
     owner_exclusion_reductions: dict[str, NonNegativeMoney] = Field(default_factory=dict)
-    expected_rmd: RuleResult[RmdResult] | None = None
+    expected_rmd: RuleResult[RmdResult] | None = Field(
+        default=None, description="Optional matching response from the RMD calculator."
+    )
 
     @model_validator(mode="after")
     def validate_execution_inputs(self) -> Self:
@@ -147,7 +157,10 @@ class SocialSecurityCashInput(CalculatorModel):
     annual_cola: Percent = Decimal("0")
     start_date: date
     end_date: date
-    receipt_lag_months: Literal[0, 1] = 1
+    receipt_lag_months: Literal[0, 1] = Field(
+        default=1, description="Months between entitlement and cash receipt."
+    )
+    last_entitlement_month: date | None = None
 
 
 class SocialSecurityTaxInput(FederalRuleInput):
@@ -253,6 +266,7 @@ class CalculatorService:
             request.start_date,
             request.end_date,
             request.receipt_lag_months,
+            request.last_entitlement_month,
         )
 
     def social_security_tax(

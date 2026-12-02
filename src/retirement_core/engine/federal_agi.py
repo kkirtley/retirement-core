@@ -69,6 +69,7 @@ def build_annual_federal_agi(
         for item in self_employment_results
     )
 
+    employment_by_owner = {item.owner_id: item for item in self_employment_results}
     resolved_by_id = {resolved.income_id: resolved for resolved in resolved_income}
     for income in request.plan.income:
         resolved = resolved_by_id.get(income.id)
@@ -133,6 +134,21 @@ def build_annual_federal_agi(
                         included_in_irmaa_magi=True,
                         source_transaction_ids=(source_transaction_id,),
                         provenance=f"scheduled income {income.id}: W-2 wages",
+                    )
+                )
+            case IncomeType.SELF_EMPLOYMENT_NET_INCOME:
+                employment = employment_by_owner.get(income.owner_id or "")
+                if employment is None or employment.net_business_profit != resolved.taxable_amount:
+                    raise ValueError(f"Income {income.id} requires reconciled self-employment tax")
+                components.append(
+                    _component(
+                        FederalAgiComponentType.TAXABLE_SELF_EMPLOYMENT_PROFIT,
+                        employment.net_business_profit,
+                        owner_id=employment.owner_id,
+                        included_in_federal_agi=True,
+                        included_in_irmaa_magi=True,
+                        source_transaction_ids=(source_transaction_id,),
+                        provenance=f"scheduled income {income.id}: net business profit",
                     )
                 )
             case IncomeType.VA_DISABILITY:
@@ -267,6 +283,7 @@ def build_annual_federal_agi(
             _component(
                 FederalAgiComponentType.FEDERALLY_TAXABLE_SOCIAL_SECURITY,
                 taxable_social_security,
+                owner_id=request.plan.federal_filer_for(year),
                 included_in_federal_agi=True,
                 included_in_irmaa_magi=True,
                 source_transaction_ids=tuple(
@@ -279,7 +296,7 @@ def build_annual_federal_agi(
 
     return AnnualFederalAgiResult(
         tax_year=year,
-        filing_status=request.plan.filing_status,
+        filing_status=request.plan.filing_status_for(year),
         taxable_wages=taxable_wages,
         taxable_pension=taxable_pension,
         taxable_rmd_distributions=taxable_rmd,
@@ -306,6 +323,7 @@ def supported_federal_ordinary_income(agi: AnnualFederalAgiResult) -> Decimal:
         + agi.federally_taxable_roth_conversions
         + agi.federally_taxable_social_security
         + agi.taxable_interest
+        + agi.net_self_employment_agi_contribution
     )
 
 
@@ -319,12 +337,7 @@ def supported_provisional_income_before_social_security(
     agi: AnnualFederalAgiResult,
 ) -> Decimal:
     """Currently supported other income for Social Security provisional income."""
-    return (
-        supported_federal_ordinary_income_before_social_security(agi)
-        + agi.taxable_self_employment_profit
-        - agi.deductible_self_employment_tax
-        + agi.tax_exempt_interest
-    )
+    return supported_federal_ordinary_income_before_social_security(agi) + agi.tax_exempt_interest
 
 
 def _validate_self_employment_results(

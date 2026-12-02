@@ -111,7 +111,7 @@ def test_development_cases_include_inputs_outcomes_and_counterexamples(
     assert all(case["counterexample"] for case in cases)
 
 
-def test_extended_household_reports_current_self_employment_boundary(
+def test_extended_household_reconciles_self_employment_tax(
     client: TestClient, scenario: dict[str, Any], catalog: dict[str, Any]
 ) -> None:
     case = next(case for case in catalog["cases"] if case["id"] == "self-employment-settlement")
@@ -170,13 +170,25 @@ def test_extended_household_reports_current_self_employment_boundary(
     validation = client.post("/api/v1/plans/validate", json=scenario["plan"])
     assert validation.status_code == 200, validation.text
     response = client.post("/api/v1/runs", json=scenario)
-    assert response.status_code == 422, response.text
-    assert response.json()["detail"] == {
-        "code": case["current_api_error"],
-        "message": "self-employment tax projection integration is not implemented",
-        "year": inputs["tax_year"],
-        "source_ids": ["income:synthetic-self-employment"],
-    }
+    assert response.status_code == 200, response.text
+    result = response.json()
+    expected = case["expected"]
+    [household] = result["annual_household"]
+    assert_amounts(
+        household,
+        {"federal_tax_payment": expected["net_federal_tax_payment_after_base_withholding"]},
+    )
+    assert_amounts(
+        household["federal_tax_liability_result"],
+        {"regular_self_employment_tax": expected["regular_self_employment_tax"]},
+    )
+    agi = household["federal_agi_result"]
+    assert Decimal(agi["federal_adjusted_gross_income"]) - Decimal("732") == Decimal(
+        expected["agi_increase"]
+    )
+    assert Decimal(agi["irmaa_magi"]) - Decimal("752") == Decimal(expected["irmaa_magi_increase"])
+    [checking] = [row for row in result["annual_accounts"] if row["account_id"] == "a-checking"]
+    assert_amounts(checking, {"ending_balance": expected["ending_checking"]})
 
 
 def test_scenario_comparison_provides_results_for_future_persistence(

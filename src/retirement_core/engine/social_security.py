@@ -4,6 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from retirement_core.domain.models import validate_last_entitlement_month
+
 
 class SocialSecurityReceipt(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -20,9 +22,11 @@ def social_security_receipts(
     start_date: date,
     end_date: date,
     receipt_lag_months: Literal[0, 1] = 1,
+    last_entitlement_month: date | None = None,
 ) -> tuple[SocialSecurityReceipt, ...]:
     if start_date > end_date:
         raise ValueError("Social Security receipt period is reversed")
+    validate_last_entitlement_month(claim_date, last_entitlement_month)
     claim_month = claim_date.replace(day=1)
     receipts = []
     # Month starts are planning dates; exact SSA pay days are not modeled.
@@ -39,6 +43,8 @@ def social_security_receipts(
         entitlement = date(entitlement_year, entitlement_month + 1, 1)
         if entitlement < claim_month:
             continue
+        if last_entitlement_month is not None and entitlement > last_entitlement_month:
+            break
         cola_years = entitlement.year - claim_month.year
         amount = (monthly_benefit * (1 + annual_cola) ** cola_years).quantize(
             Decimal("0.01"), rounding=ROUND_HALF_UP

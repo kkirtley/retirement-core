@@ -130,10 +130,10 @@ def test_pension_income_is_taxed_and_paid_from_cash(
     assert liability.self_employment_tax_dataset_id is None
     assert liability.additional_medicare_tax_dataset_id is None
     assert liability.additional_medicare_tax_withholding == 0
-    assert liability.ordinary_income_tax_dataset_id == "US-FED-2026-v1"
+    assert liability.ordinary_income_tax_dataset_id == "US-FED-2026-v2"
     assert liability.ordinary_income_tax_rule_provenance
     assert _balance(result, "cash") == Decimal("92360.00")
-    assert result.provenance["federal_tax_dataset_id:2026"] == "US-FED-2026-v1"
+    assert result.provenance["federal_tax_dataset_id:2026"] == "US-FED-2026-v2"
     _assert_reconciles(result)
 
 

@@ -427,10 +427,8 @@ def test_missouri_withholding_settles_as_a_refund(
     )
 
 
-def test_self_employment_is_explicitly_unsupported(federal_rules: FederalTaxRules) -> None:
-    with pytest.raises(
-        ValueError, match="self-employment tax projection integration is not implemented"
-    ):
+def test_self_employment_requires_explicit_tax_rules(federal_rules: FederalTaxRules) -> None:
+    with pytest.raises(ValueError, match="requires an explicit self-employment tax rule dataset"):
         run_projection(
             _request(
                 income=[

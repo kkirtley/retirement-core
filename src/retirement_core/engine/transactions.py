@@ -27,6 +27,10 @@ _TRADITIONAL_TYPES = {AccountType.TRADITIONAL_IRA, AccountType.TRADITIONAL_401K}
 _ROTH_TYPES = {AccountType.ROTH_IRA, AccountType.ROTH_401K}
 
 
+class InsufficientAccountBalance(ValueError):
+    pass
+
+
 def apply_transaction(
     transaction: AnnualTransactionInput,
     accounts: dict[str, AccountInput],
@@ -228,7 +232,7 @@ def apply_transaction(
         if new_balance < 0 and not (
             account.account_type is AccountType.CASH and allow_negative_cash_balance
         ):
-            raise ValueError(
+            raise InsufficientAccountBalance(
                 f"Transaction {transaction.id} would make account {account_id} negative: "
                 f"{new_balance}"
             )

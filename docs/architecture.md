@@ -50,14 +50,15 @@ account and participates in household cash-flow reconciliation.
 Social Security entitlement and cash receipt are distinct. Receipt defaults to the
 following month; projections filter receipts by the active date window and tax year.
 COLA follows the entitlement month, so a December benefit received in January
-does not get January's COLA. Exact day-of-month payment and survivor rules remain
-unmodeled. Recurring income is clipped to the projection period; partial boundary
+does not get January's COLA. A confirmed benefit period can end at an explicit
+entitlement month and a replacement period can start afterward. Exact payment
+days and entitlement calculations remain unmodeled. Recurring income is clipped to the projection period; partial boundary
 months require an explicit annual override when the model cannot infer the amount.
 
-Social Security taxation is calculated jointly for 2026 MFJ using only currently
-modeled supported provisional-income sources: federally taxable pensions, Roth
-conversions, and half of gross Social Security. Only the taxable benefit enters federal
-ordinary income. The model does not claim complete statutory modified-AGI coverage.
+Social Security taxation uses the plan's effective filing status and supported
+provisional-income components for that tax year, including half of gross Social
+Security. A single-filer year rejects tax sources belonging to another person.
+Only the taxable benefit enters federal ordinary income.
 
 ## Reproducibility
 

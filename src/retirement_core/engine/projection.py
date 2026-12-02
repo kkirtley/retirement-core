@@ -2,6 +2,7 @@ from calendar import isleap, monthrange
 from collections.abc import Sequence
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
+from functools import partial
 from typing import Literal
 
 from retirement_core import __version__
@@ -46,7 +47,8 @@ from retirement_core.domain.models import (
     SocialSecurityTaxationResult,
     TransactionLedgerEntry,
 )
-from retirement_core.domain.tax import AnnualFederalAgiResult
+from retirement_core.domain.qbi import QbiDeductionResult
+from retirement_core.domain.tax import AnnualFederalAgiResult, AnnualSelfEmploymentTaxResult
 from retirement_core.engine.debt import reconcile_debt_payments
 from retirement_core.engine.federal_agi import (
     build_annual_federal_agi,
@@ -57,6 +59,7 @@ from retirement_core.engine.federal_tax import calculate_federal_income_tax
 from retirement_core.engine.federal_tax_liability import aggregate_federal_tax_liability
 from retirement_core.engine.ledger import (
     calculate_growth,
+    dated_income_totals,
     reconcile_account,
     reconcile_household_cash,
     reconcile_postings,
@@ -71,6 +74,8 @@ from retirement_core.engine.medicare_irmaa import (
 )
 from retirement_core.engine.missouri_tax import MissouriOwnerIncome, calculate_missouri_income_tax
 from retirement_core.engine.opening import reconcile_opening
+from retirement_core.engine.projected_self_employment import project_self_employment_tax
+from retirement_core.engine.qbi import calculate_qbi_deduction
 from retirement_core.engine.rmd_qcd import (
     AccountRmdResult,
     RmdAccountInput,
@@ -80,12 +85,17 @@ from retirement_core.engine.rmd_qcd import (
     calculate_rmd_obligations,
 )
 from retirement_core.engine.rmd_ytd import YtdRmdPayment, reconcile_ytd_rmd
+from retirement_core.engine.roth_backoff import run_with_roth_backoff
+from retirement_core.engine.self_employment_tax import OwnerSelfEmploymentTaxResult
 from retirement_core.engine.social_security import SocialSecurityReceipt, social_security_receipts
 from retirement_core.engine.social_security_tax import calculate_taxable_social_security
+from retirement_core.engine.spending_policy import adapt_declared_spending
 from retirement_core.engine.transactions import AccountActivity, apply_transaction
 from retirement_core.rules.missouri_tax import MissouriTaxRules
 from retirement_core.rules.models import FederalTaxRules, MedicareIrmaaRules
+from retirement_core.rules.qbi import QbiRules
 from retirement_core.rules.rmd_qcd import RmdQcdRules
+from retirement_core.rules.self_employment_tax import FederalSelfEmploymentTaxRules
 
 _PRETAX_ACCOUNT_TYPES = {AccountType.TRADITIONAL_IRA, AccountType.TRADITIONAL_401K}
 _CENT = Decimal("0.01")
@@ -98,6 +108,34 @@ def run_projection(
     missouri_tax_rules_by_year: dict[int, MissouriTaxRules] | None = None,
     medicare_irmaa_rules_by_year: dict[int, MedicareIrmaaRules] | None = None,
     federal_tax_rules_by_year: dict[int, FederalTaxRules] | None = None,
+    self_employment_tax_rules_by_year: dict[int, FederalSelfEmploymentTaxRules] | None = None,
+    qbi_rules_by_year: dict[int, QbiRules] | None = None,
+) -> ProjectionResult:
+    project = partial(
+        _run_projection,
+        federal_tax_rules=federal_tax_rules,
+        rmd_qcd_rules_by_year=rmd_qcd_rules_by_year,
+        missouri_tax_rules_by_year=missouri_tax_rules_by_year,
+        medicare_irmaa_rules_by_year=medicare_irmaa_rules_by_year,
+        federal_tax_rules_by_year=federal_tax_rules_by_year,
+        self_employment_tax_rules_by_year=self_employment_tax_rules_by_year or {},
+        qbi_rules_by_year=qbi_rules_by_year or {},
+    )
+    policy = request.plan.roth_conversion_backoff
+    if policy is not None:
+        return run_with_roth_backoff(request, policy, project)
+    return project(request)
+
+
+def _run_projection(
+    request: ProjectionRequest,
+    federal_tax_rules: FederalTaxRules | None,
+    rmd_qcd_rules_by_year: dict[int, RmdQcdRules] | None,
+    missouri_tax_rules_by_year: dict[int, MissouriTaxRules] | None,
+    medicare_irmaa_rules_by_year: dict[int, MedicareIrmaaRules] | None,
+    federal_tax_rules_by_year: dict[int, FederalTaxRules] | None,
+    self_employment_tax_rules_by_year: dict[int, FederalSelfEmploymentTaxRules],
+    qbi_rules_by_year: dict[int, QbiRules],
 ) -> ProjectionResult:
     plan = request.plan
     dated = request.options.transaction_timing == "dated"
@@ -111,9 +149,12 @@ def run_projection(
             f"social-security:{item.id}"
             for item in plan.social_security
             if item.owner_id in enrolled
-            and item.claim_date <= plan.end_date
             and item.monthly_benefit > 0
             and item.benefit_basis != "gross"
+            and any(
+                _social_security_receipts(plan, item, year)
+                for year in range(plan.start_date.year, plan.end_date.year + 1)
+            )
         )
         if missing_gross_basis:
             raise CalculationInputError(
@@ -191,29 +232,6 @@ def run_projection(
         raise ValueError(f"Transactions outside the projection period: {', '.join(invalid_years)}")
     _validate_projection_generated_transaction_types(plan.transactions)
     for year in range(first_year, last_year + 1):
-        resolved = _resolve_annual_income(request, year)
-        if any(item.income_type is IncomeType.SELF_EMPLOYMENT_NET_INCOME for item in resolved):
-            for income in resolved:
-                if (
-                    income.income_type is IncomeType.W2_WAGES
-                    and income.w2_payroll_tax_bases is None
-                ):
-                    raise ValueError(
-                        f"W-2 source {income.income_id} requires payroll tax bases for {year} "
-                        "when self-employment income is active"
-                    )
-            raise CalculationInputError(
-                "self_employment_not_integrated",
-                "self-employment tax projection integration is not implemented",
-                year=year,
-                source_ids=tuple(
-                    f"income:{item.income_id}"
-                    for item in resolved
-                    if item.income_type is IncomeType.SELF_EMPLOYMENT_NET_INCOME
-                ),
-            )
-
-    for year in range(first_year, last_year + 1):
         beginning_balances = balances.copy()
         growth_by_account: dict[str, Decimal] = {}
         annual_return_by_account: dict[str, Decimal] = {}
@@ -236,13 +254,22 @@ def run_projection(
             annual_return_source_by_account[account_id] = annual_return_source
             balances[account_id] += growth
 
-        plan_transactions = [
-            transaction for transaction in plan.transactions if transaction.year == year
-        ]
+        plan_transactions, spending_decision = adapt_declared_spending(
+            year,
+            [transaction for transaction in plan.transactions if transaction.year == year],
+            plan.adaptive_spending,
+        )
         if year in federal_tax_rules_by_year:
             _validate_transaction_tax_treatment(year, plan_transactions, accounts)
 
         resolved_income = _resolve_annual_income(request, year)
+        employment_tax = project_self_employment_tax(
+            year,
+            plan.filing_status_for(year),
+            resolved_income,
+            self_employment_tax_rules_by_year.get(year),
+            state_tax_enabled=plan.state_residency is not None,
+        )
         _raise_if_unsupported_federal_processing(
             year,
             _federal_processing_source_ids(
@@ -341,7 +368,7 @@ def run_projection(
             federal_tax_rules_by_year,
         )
 
-        federal_agi_result, federal_tax_result, social_security_taxation = (
+        federal_agi_result, federal_tax_result, social_security_taxation, qbi_deduction = (
             _calculate_annual_federal_tax(
                 request,
                 year,
@@ -350,18 +377,21 @@ def run_projection(
                 resolved_income,
                 social_security_benefits,
                 federal_tax_rules_by_year.get(year),
+                employment_tax,
+                qbi_rules_by_year.get(year),
             )
         )
         federal_tax_liability_result = (
             aggregate_federal_tax_liability(
                 year,
-                plan.filing_status,
+                plan.filing_status_for(year),
                 federal_tax_result,
                 federal_tax_rules_by_year[year].dataset_id,
                 (
                     federal_tax_rules_by_year[year].provenance.source_title
                     or federal_tax_rules_by_year[year].provenance.publisher
                 ),
+                self_employment_results=employment_tax,
             )
             if federal_tax_result is not None
             else None
@@ -557,8 +587,10 @@ def run_projection(
                 cash_withdrawals=cash_withdrawals,
                 medicare_costs=medicare_costs,
                 cash_surplus=cash_surplus,
+                adaptive_spending=spending_decision,
                 federal_agi_result=federal_agi_result,
                 federal_tax_result=federal_tax_result,
+                qbi_deduction=qbi_deduction,
                 federal_tax_liability_result=federal_tax_liability_result,
                 social_security_benefits=tuple(social_security_benefits),
                 social_security_taxation=social_security_taxation,
@@ -614,7 +646,8 @@ def run_projection(
             "Missouri tax uses a projected 2026 return rate based on the official withholding "
             "formula. Medicare/IRMAA cash-flow integration excludes appeals, hold-harmless, "
             "late-enrollment penalties, Extra Help, survivor behavior, and automatic enrollment "
-            "inference. Other-state tax, inherited-IRA, and survivor engines are not implemented.",
+            "inference. Other-state tax, inherited-IRA, and survivor entitlement "
+            "calculation are unsupported.",
         ],
         provenance=provenance,
     )
@@ -1265,7 +1298,7 @@ def _calculate_annual_missouri_tax(
         return None
     if residency.status.value != "full_year_resident":
         raise ValueError("Only full-year Missouri residency is implemented")
-    if request.plan.filing_status is not FilingStatus.MARRIED_FILING_JOINTLY:
+    if request.plan.filing_status_for(year) is not FilingStatus.MARRIED_FILING_JOINTLY:
         raise ValueError("Only Missouri married filing combined is implemented")
     if rules is None:
         raise ValueError(f"No applicable Missouri tax rule dataset exists for {year}")
@@ -1393,25 +1426,40 @@ def _calculate_annual_federal_tax(
     resolved_income: list[ResolvedAnnualIncome],
     social_security_benefits: list[AnnualSocialSecurityBenefit],
     federal_tax_rules: FederalTaxRules | None,
+    employment_tax: tuple[OwnerSelfEmploymentTaxResult, ...],
+    qbi_rules: QbiRules | None,
 ) -> tuple[
     AnnualFederalAgiResult | None,
     FederalIncomeTaxResult | None,
     SocialSecurityTaxationResult | None,
+    QbiDeductionResult | None,
 ]:
     if federal_tax_rules is None:
-        return None, None, None
+        return None, None, None, None
     if federal_tax_rules.tax_year != year:
         raise ValueError(
             f"Federal tax rules tax year {federal_tax_rules.tax_year} does not match "
             f"projection year {year}"
         )
-    if federal_tax_rules.filing_status is not request.plan.filing_status:
+    filing_status = request.plan.filing_status_for(year)
+    if federal_tax_rules.filing_status is not filing_status:
         raise ValueError(
             f"Federal tax rules filing status {federal_tax_rules.filing_status.value} "
             "does not match "
-            f"plan filing status {request.plan.filing_status.value}"
+            f"plan filing status {filing_status.value}"
         )
 
+    employment_agi = tuple(
+        AnnualSelfEmploymentTaxResult(
+            owner_id=row.owner_id,
+            net_business_profit=row.net_business_profit,
+            regular_self_employment_tax=row.regular_self_employment_tax,
+            deductible_employer_equivalent_tax=row.deductible_employer_equivalent_tax,
+            dataset_id=row.dataset_id,
+            rule_provenance=row.rule_provenance,
+        )
+        for row in employment_tax
+    )
     preliminary_agi = build_annual_federal_agi(
         request,
         year,
@@ -1420,7 +1468,36 @@ def _calculate_annual_federal_tax(
         social_security_benefits,
         None,
         resolved_income,
+        employment_agi,
     )
+    filer = request.plan.federal_filer_for(year)
+    if filer is not None:
+        other_tax_sources = {
+            source
+            for component in preliminary_agi.components
+            if component.owner_id != filer
+            and component.amount != 0
+            and (component.included_in_federal_agi or component.included_in_irmaa_magi)
+            for source in component.source_transaction_ids
+        }
+        other_benefits = {
+            f"social-security:{row.source_id}"
+            for row in social_security_benefits
+            if row.owner_id != filer and row.gross_benefit > 0
+        }
+        other_withholding = {
+            f"income:{row.income_id}"
+            for row in resolved_income
+            if row.owner_id != filer and row.federal_income_tax_withholding > 0
+        }
+        other_sources = other_tax_sources | other_benefits | other_withholding
+        if other_sources:
+            raise CalculationInputError(
+                "multiple_federal_filers",
+                "A single-filer projection year contains tax sources outside that filer",
+                year=year,
+                source_ids=tuple(sorted(other_sources)),
+            )
     gross_social_security = sum(
         (benefit.gross_benefit for benefit in social_security_benefits),
         Decimal("0"),
@@ -1438,12 +1515,27 @@ def _calculate_annual_federal_tax(
         social_security_benefits,
         social_security_taxation,
         resolved_income,
+        employment_agi,
+    )
+    ordinary_income = supported_federal_ordinary_income(federal_agi)
+    qbi_input = request.plan.qbi_by_year.get(year)
+    qbi = (
+        calculate_qbi_deduction(
+            year,
+            filing_status,
+            max(Decimal("0"), ordinary_income - federal_tax_rules.standard_deduction),
+            qbi_input,
+            resolved_income,
+            employment_tax,
+            qbi_rules,
+        )
+        if qbi_input is not None
+        else None
     )
     federal_tax = calculate_federal_income_tax(
-        supported_federal_ordinary_income(federal_agi),
-        federal_tax_rules,
+        ordinary_income, federal_tax_rules, qbi_deduction=qbi.deduction if qbi else Decimal("0")
     )
-    return federal_agi, federal_tax, social_security_taxation
+    return federal_agi, federal_tax, social_security_taxation, qbi
 
 
 def _raise_if_unsupported_federal_processing(
@@ -1478,7 +1570,7 @@ def _federal_processing_source_ids(
     year_entries: list[TransactionLedgerEntry],
 ) -> list[str]:
     """Return deterministic IDs for nonzero activity requiring federal processing."""
-    source_ids: list[str] = []
+    source_ids: list[str] = [f"qbi:{year}"] if year in request.plan.qbi_by_year else []
     for income in resolved_income:
         requires_processing = (
             (
@@ -1491,7 +1583,11 @@ def _federal_processing_source_ids(
                 and income.spendable_cash_amount > 0
             )
         )
-        if requires_processing or income.federal_income_tax_withholding > 0:
+        if (
+            requires_processing
+            or income.income_type is IncomeType.SELF_EMPLOYMENT_NET_INCOME
+            or income.federal_income_tax_withholding > 0
+        ):
             source_ids.append(f"income:{income.income_id}")
     for source in request.plan.social_security:
         if _social_security_receipts(request.plan, source, year) and source.monthly_benefit > 0:
@@ -1715,6 +1811,7 @@ def _social_security_receipts(
         max(plan.start_date, date(year, 1, 1)),
         min(plan.end_date, date(year, 12, 31)),
         source.receipt_lag_months,
+        source.last_entitlement_month,
     )
 
 
@@ -1766,17 +1863,7 @@ def _dated_income_transactions(
             continue
         row = annual[income.id]
         prior = historical.get(income.id)
-        zero = Decimal("0")
-        totals = (
-            sum((item.spendable_cash for item in receipts), zero),
-            sum((item.taxable_amount for item in receipts), zero)
-            + (prior.taxable_amount if prior else zero),
-            sum((item.federal_withholding for item in receipts), zero)
-            + (prior.federal_withholding if prior else zero),
-            sum((item.state_withholding for item in receipts), zero)
-            + (prior.state_withholding if prior else zero),
-        )
-        if totals != (
+        if dated_income_totals(receipts, prior) != (
             row.spendable_cash_amount,
             row.taxable_amount,
             row.federal_income_tax_withholding,

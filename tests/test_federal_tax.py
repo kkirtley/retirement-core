@@ -83,11 +83,13 @@ def test_2027_mfj_bracket_base_matches_irs(threshold: int, tax: str, next_rate: 
 def test_2026_rules_include_authoritative_provenance(
     federal_tax_rules: FederalTaxRules,
 ) -> None:
-    assert federal_tax_rules.dataset_id == "US-FED-2026-v1"
+    assert federal_tax_rules.dataset_id == "US-FED-2026-v2"
     assert federal_tax_rules.tax_year == 2026
     assert federal_tax_rules.provenance.publisher == "Internal Revenue Service"
     assert federal_tax_rules.provenance.source_title == "Revenue Procedure 2025-32"
-    assert federal_tax_rules.provenance.source_reference == "Sections 4.01 and 4.14(1)"
+    assert (
+        federal_tax_rules.provenance.source_reference == "Sections 4.01 Tables 1 and 3 and 4.14(1)"
+    )
     assert federal_tax_rules.provenance.effective_date is not None
     assert federal_tax_rules.provenance.effective_date.isoformat() == "2026-01-01"
 

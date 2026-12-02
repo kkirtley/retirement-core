@@ -41,3 +41,23 @@ enabled = false
 [permissions.retirement-engineer]
 description = "Engineering baseline. The owner must grant each approved write path for the session."
 extends = "retirement-review"
+
+[permissions.retirement-engineer.filesystem]
+"/tmp/retirement-core-api-docs-01" = "write"
+"/home/kevin/.codex/packages/standalone/releases/0.172.0-x86_64-unknown-linux-musl/bin/codex" = "read"
+"/home/kevin/.pyenv/versions" = "read"
+
+[permissions.retirement-engineer.filesystem.":workspace_roots"]
+"src" = "write"
+"tests" = "write"
+"examples" = "write"
+"data" = "write"
+"alembic" = "write"
+"alembic.ini" = "read"
+"Makefile" = "read"
+"pyproject.toml" = "read"
+"README.md" = "read"
+".venv" = "read"
+"docs" = "write"
+"scripts" = "write"
+"scenarios" = "write"

@@ -7,7 +7,9 @@ from retirement_core.engine.projection import run_projection
 from retirement_core.rules.interfaces import RuleDatasetProvider
 from retirement_core.rules.missouri_tax import MissouriTaxRules
 from retirement_core.rules.models import FederalTaxRules, MedicareIrmaaRules
+from retirement_core.rules.qbi import QbiRules
 from retirement_core.rules.rmd_qcd import RmdQcdRules
+from retirement_core.rules.self_employment_tax import FederalSelfEmploymentTaxRules
 
 
 class ProjectionService:
@@ -23,7 +25,7 @@ class ProjectionService:
             except FileNotFoundError:
                 continue
             federal_tax_rules_by_year[year] = FederalTaxRules.from_dataset(
-                dataset, request.plan.filing_status
+                dataset, request.plan.filing_status_for(year)
             )
             status_provenance[f"federal_tax_dataset_status:{year}"] = dataset.status.value
         rmd_qcd_rules_by_year: dict[int, RmdQcdRules] = {}
@@ -101,12 +103,38 @@ class ProjectionService:
                     ) from error
                 medicare_irmaa_rules_by_year[year] = MedicareIrmaaRules.from_dataset(dataset)
                 status_provenance[f"medicare_irmaa_dataset_status:{year}"] = dataset.status.value
+        employment_rules: dict[int, FederalSelfEmploymentTaxRules] = {}
+        for year in range(request.plan.start_date.year, request.plan.end_date.year + 1):
+            if not request.plan.has_self_employment_for(year):
+                continue
+            try:
+                dataset = self._rule_provider.get_dataset(
+                    "federal_self_employment_tax", "US-FED", year
+                )
+            except FileNotFoundError:
+                continue
+            employment_rules[year] = FederalSelfEmploymentTaxRules.from_dataset(dataset)
+            status_provenance[f"federal_self_employment_tax_dataset_status:{year}"] = (
+                dataset.status.value
+            )
+        qbi_rules: dict[int, QbiRules] = {}
+        for year, election in request.plan.qbi_by_year.items():
+            if election.confirmed_deduction is not None:
+                continue
+            try:
+                dataset = self._rule_provider.get_dataset("federal_qbi", "US-FED", year)
+            except FileNotFoundError:
+                continue
+            qbi_rules[year] = QbiRules.from_dataset(dataset)
+            status_provenance[f"federal_qbi_dataset_status:{year}"] = dataset.status.value
         result = run_projection(
             request,
             rmd_qcd_rules_by_year=rmd_qcd_rules_by_year,
             missouri_tax_rules_by_year=missouri_tax_rules_by_year,
             medicare_irmaa_rules_by_year=medicare_irmaa_rules_by_year,
             federal_tax_rules_by_year=federal_tax_rules_by_year,
+            self_employment_tax_rules_by_year=employment_rules,
+            qbi_rules_by_year=qbi_rules,
         )
         result.provenance.update(status_provenance)
         return result

@@ -42,6 +42,7 @@ class ResidencyStatus(StrEnum):
 class SocialSecurityBenefitSubtype(StrEnum):
     RETIREMENT = "retirement"
     DISABILITY = "disability"
+    SPOUSAL = "spousal"
     SURVIVOR = "survivor"
 
 
@@ -133,6 +134,7 @@ class MedicareBasePremiumMode(StrEnum):
 
 class FederalAgiComponentType(StrEnum):
     TAXABLE_WAGES = "taxable_wages"
+    TAXABLE_SELF_EMPLOYMENT_PROFIT = "taxable_self_employment_profit"
     TAXABLE_PENSION = "taxable_pension"
     TAXABLE_RMD_DISTRIBUTION = "taxable_rmd_distribution"
     TAXABLE_NON_RMD_IRA_DISTRIBUTION = "taxable_non_rmd_ira_distribution"

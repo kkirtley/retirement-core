@@ -1,0 +1,43 @@
+{
+  "dataset_id": "US-FED-QBI-2026-v1",
+  "dataset_type": "federal_qbi",
+  "jurisdiction": "US-FED",
+  "tax_year": 2026,
+  "effective_from": "2026-01-01",
+  "effective_to": "2026-12-31",
+  "version": "1",
+  "status": "enacted",
+  "values": {
+    "deduction_rate": "0.20",
+    "wage_limit_rate": "0.50",
+    "alternative_wage_rate": "0.25",
+    "property_limit_rate": "0.025",
+    "minimum_active_income": "1000",
+    "minimum_deduction": "400",
+    "filing_statuses": {
+      "married_filing_jointly": {
+        "threshold": "403500",
+        "phase_in_width": "150000"
+      },
+      "single": {
+        "threshold": "201750",
+        "phase_in_width": "75000"
+      }
+    }
+  },
+  "provenance": {
+    "publisher": "United States House of Representatives, Office of the Law Revision Counsel",
+    "source_title": "26 U.S.C. Section 199A — Qualified business income",
+    "source_url": "https://uscode.house.gov/us/usc/119-124/t26/s199A/",
+    "source_reference": "Subsections (a), (b), (d), (e), and (i)",
+    "retrieved_at": "2026-12-02",
+    "effective_date": "2026-01-01",
+    "additional_sources": [
+      {
+        "publisher": "Internal Revenue Service",
+        "source_title": "Rev. Proc. 2025-32, section 4.26",
+        "source_url": "https://www.irs.gov/irb/2025-45_IRB"
+      }
+    ]
+  }
+}

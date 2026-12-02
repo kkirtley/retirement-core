@@ -13,6 +13,8 @@ CENT = Decimal("0.01")
 def calculate_federal_income_tax(
     gross_ordinary_income: Decimal,
     rules: FederalTaxRules,
+    *,
+    qbi_deduction: Decimal = Decimal("0"),
 ) -> FederalIncomeTaxResult:
     """Calculate federal tax on ordinary income before the standard deduction.
 
@@ -23,7 +25,11 @@ def calculate_federal_income_tax(
     """
     if gross_ordinary_income < 0:
         raise ValueError("Gross ordinary income cannot be negative")
-    taxable_income = max(gross_ordinary_income - rules.standard_deduction, Decimal("0"))
+    if qbi_deduction < 0:
+        raise ValueError("QBI deduction cannot be negative")
+    taxable_income = max(
+        gross_ordinary_income - rules.standard_deduction - qbi_deduction, Decimal("0")
+    )
     bracket_taxes: list[FederalBracketTax] = []
     marginal_bracket: FederalMarginalBracket | None = None
 
