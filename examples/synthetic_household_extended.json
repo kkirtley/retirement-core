@@ -1,0 +1,149 @@
+{
+  "plan": {
+    "household_name": "Fictional household cutover with retirement activity (SYN-EXT-01)",
+    "filing_status": "married_filing_jointly",
+    "start_date": "2026-03-01",
+    "end_date": "2026-12-31",
+    "people": [
+      {"id": "a", "name": "Fictional Owner A", "date_of_birth": "1955-01-01"},
+      {"id": "b", "name": "Fictional Owner B", "date_of_birth": "1982-01-01"}
+    ],
+    "accounts": [
+      {"id": "a-checking", "owner_id": "a", "account_type": "cash", "starting_balance": "150.00"},
+      {"id": "b-reserve", "owner_id": "b", "account_type": "cash", "starting_balance": "30.00"},
+      {"id": "a-ira", "owner_id": "a", "account_type": "traditional_ira", "starting_balance": "10000.00"},
+      {"id": "a-roth", "owner_id": "a", "account_type": "roth_ira", "starting_balance": "0.00"}
+    ],
+    "opening_history": {
+      "source_id": "synthetic-opening-history",
+      "prior_year_end_balances": {
+        "a-checking": "100.00",
+        "b-reserve": "30.00",
+        "a-ira": "10000.00",
+        "a-roth": "0.00"
+      },
+      "postings": [
+        {"id": "synthetic-opening-payroll", "posting_date": "2026-02-01", "amount": "50.00", "destination_account_id": "a-checking"}
+      ],
+      "income_tax_by_source": {
+        "synthetic-w2": {"source_id": "synthetic-pay-register", "taxable_amount": "55.00", "federal_withholding": "5.00"}
+      }
+    },
+    "income": [
+      {
+        "id": "synthetic-w2",
+        "income_type": "w2_wages",
+        "owner_id": "a",
+        "start_date": "2026-01-01",
+        "destination_account_id": "a-checking",
+        "annual_taxable_amount": "132.00",
+        "annual_spendable_cash_amount": "120.00",
+        "annual_federal_income_tax_withholding": "12.00",
+        "w2_payroll_tax_bases": {"social_security_wages": "132.00", "medicare_wages": "132.00"},
+        "annual_overrides": {
+          "2026": {
+            "taxable_amount": "132.00",
+            "spendable_cash_amount": "70.00",
+            "federal_income_tax_withholding": "12.00",
+            "w2_payroll_tax_bases": {"social_security_wages": "132.00", "medicare_wages": "132.00"}
+          }
+        },
+        "dated_receipts": [
+          {"receipt_date": "2026-03-01", "spendable_cash": "70.00", "taxable_amount": "77.00", "federal_withholding": "7.00"}
+        ]
+      },
+      {
+        "id": "synthetic-bank-interest",
+        "income_type": "taxable_interest",
+        "owner_id": "a",
+        "start_date": "2026-12-01",
+        "destination_account_id": "a-checking",
+        "annual_amount": "1200.00",
+        "dated_receipts": [{"receipt_date": "2026-12-01", "spendable_cash": "100.00", "taxable_amount": "100.00"}]
+      },
+      {
+        "id": "synthetic-municipal-interest",
+        "income_type": "tax_exempt_interest",
+        "owner_id": "a",
+        "start_date": "2026-12-01",
+        "destination_account_id": "a-checking",
+        "annual_amount": "240.00",
+        "dated_receipts": [{"receipt_date": "2026-12-01", "spendable_cash": "20.00"}]
+      }
+    ],
+    "social_security": [
+      {
+        "id": "synthetic-retirement-benefit",
+        "owner_id": "a",
+        "benefit_subtype": "retirement",
+        "claim_date": "2026-11-01",
+        "monthly_benefit": "1000.00",
+        "benefit_basis": "gross",
+        "destination_account_id": "a-checking"
+      }
+    ],
+    "medicare": {
+      "premium_payment_account_id": "a-checking",
+      "base_premium_mode": "modeled_separately",
+      "people": [
+        {
+          "owner_id": "a",
+          "part_b_enrollment_date": "2026-12-01",
+          "part_d_enrollment_date": "2026-12-01",
+          "part_d_plan_monthly_premium": "18.00"
+        }
+      ],
+      "historical_tax_records": [
+        {"tax_year": 2024, "filing_status": "married_filing_jointly", "federal_adjusted_gross_income": "40000.00", "tax_exempt_interest": "200.00"}
+      ]
+    },
+    "giving_policy": {
+      "qcd_policy": {"enabled": true, "annual_qcd_floor": "100.00", "target_mode": "fixed_floor"}
+    },
+    "federal_tax_payment_account_id": "a-checking",
+    "debts": [{"id": "synthetic-loan", "starting_principal": "1000.00"}],
+    "transactions": [
+      {
+        "id": "synthetic-loan-payment",
+        "year": 2026,
+        "posting_date": "2026-03-01",
+        "transaction_type": "debt_payment",
+        "source_account_id": "a-checking",
+        "amount": "45.00",
+        "debt_payment": {"debt_id": "synthetic-loan", "principal": "40.00", "interest": "5.00"}
+      },
+      {
+        "id": "synthetic-reserve-transfer",
+        "year": 2026,
+        "posting_date": "2026-12-01",
+        "transaction_type": "transfer",
+        "source_account_id": "a-checking",
+        "destination_account_id": "b-reserve",
+        "amount": "25.00"
+      },
+      {
+        "id": "synthetic-cash-gift",
+        "year": 2026,
+        "posting_date": "2026-12-01",
+        "transaction_type": "charitable_giving",
+        "charitable_method": "cash",
+        "source_account_id": "a-checking",
+        "amount": "10.00"
+      },
+      {
+        "id": "synthetic-roth-conversion",
+        "year": 2026,
+        "posting_date": "2026-12-31",
+        "transaction_type": "roth_conversion",
+        "source_account_id": "a-ira",
+        "destination_account_id": "a-roth",
+        "amount": "500.00"
+      }
+    ]
+  },
+  "options": {
+    "scenario_id": "synthetic-household-extended",
+    "transaction_timing": "dated",
+    "persist_results": false
+  }
+}

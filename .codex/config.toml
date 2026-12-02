@@ -25,7 +25,7 @@ description = "Read-only access to agent guidance and sanitized handoffs."
 [permissions.retirement-review.filesystem]
 ":root" = "deny"
 ":minimal" = "read"
-"/home/kevin/.vscode-server/extensions/openai.chatgpt-26.1120.50957-linux-x64/bin/linux-x86_64/codex" = "read"
+"/home/kevin/.vscode-server/extensions/openai.chatgpt-26.1123.92249-linux-x64/bin/linux-x86_64/codex" = "read"
 
 [permissions.retirement-review.filesystem.":workspace_roots"]
 "AGENTS.md" = "read"

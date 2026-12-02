@@ -1,0 +1,314 @@
+{
+  "schema_version": 1,
+  "base_request": "synthetic_household_extended.json",
+  "conventions": "All amounts, events and policy choices are fictional. Explicit test-only assumptions are calculation oracles, not production rules. Cases are independent extensions or replacements of the base request.",
+  "cases": [
+    {
+      "id": "readiness-evidence",
+      "scope": "Drive readiness checks from evidence at a midyear cutover.",
+      "inputs": {
+        "use_base_opening_and_debt_schedule": true,
+        "synthetic_evidence_ids": ["balance-statement-a", "pay-register-a", "account-map-v1", "loan-statement"],
+        "opening_cash": {"a-checking": "150.00", "b-reserve": "30.00"},
+        "prior_year_end_cash_a": "100.00",
+        "pre_start_payroll_cash": "50.00",
+        "pre_start_taxable_wages": "55.00",
+        "pre_start_withholding": "5.00",
+        "owner_account_pairs": {"a-ira": "a", "a-roth": "a", "b-reserve": "b"},
+        "loan_opening_principal": "1000.00",
+        "scheduled_principal_paid": "40.00"
+      },
+      "expected": {
+        "verified_checks": ["opening_actuals", "owner_account_mapping", "debt"],
+        "loan_closing_principal": "960.00",
+        "pre_start_payroll_projection_postings": 0
+      },
+      "counterexample": "Change the verified checking balance to 150.02 or the mapped IRA owner to b. Block the affected check and leave independent checks evaluable."
+    },
+    {
+      "id": "rule-horizon",
+      "scope": "Distinguish available, missing, and explicitly approved projected rule years.",
+      "inputs": {
+        "tax_year": 2028,
+        "taxable_income": "10000.00",
+        "rule_variants": [
+          {"id": "missing", "dataset_status": null, "allow_projected": false},
+          {"id": "projected-strict", "dataset_status": "projected", "allow_projected": false},
+          {"id": "projected-approved", "dataset_status": "projected", "allow_projected": true, "test_only_rate": "0.10"}
+        ]
+      },
+      "expected": {"missing": "blocked", "projected-strict": "blocked", "projected-approved_tax": "1000.00", "projected-approved_provenance": "projected"},
+      "counterexample": "Supply an otherwise valid 2027 dataset under the 2028 lookup. Reject the year mismatch."
+    },
+    {
+      "id": "self-employment-settlement",
+      "scope": "Integrate a midyear business with the base W-2 source, AGI, IRMAA MAGI and the cash/tax ledger.",
+      "inputs": {
+        "tax_year": 2026,
+        "owner_id": "a",
+        "business_id": "fictional-business-a",
+        "start_date": "2026-07-01",
+        "cash_receipt_date": "2026-12-01",
+        "net_business_profit": "1000.00",
+        "spendable_cash": "1000.00",
+        "w2_social_security_wages": "132.00",
+        "w2_medicare_wages": "132.00",
+        "estimated_federal_tax_paid": "0.00",
+        "destination_account_id": "a-checking"
+      },
+      "expected": {
+        "net_earnings": "923.50",
+        "regular_self_employment_tax": "141.29",
+        "deductible_employer_equivalent_tax": "70.65",
+        "agi_increase": "929.35",
+        "irmaa_magi_increase": "929.35",
+        "net_federal_tax_payment_after_base_withholding": "129.29",
+        "ending_checking": "1909.81"
+      },
+      "current_api_error": "self_employment_not_integrated",
+      "counterexample": "Remove the W-2 payroll bases or supply a negative profit. Reject the incomplete or unsupported input before posting cash."
+    },
+    {
+      "id": "additional-medicare-and-qbi",
+      "scope": "Keep payroll tax bases, Additional Medicare withholding, and the income-tax deduction distinct.",
+      "inputs": {
+        "tax_year": 2026,
+        "filing_status": "married_filing_jointly",
+        "medicare_wages_a": "180000.00",
+        "medicare_wages_b": "69000.00",
+        "self_employment_medicare_earnings": "4000.00",
+        "additional_medicare_withholding": "10.00",
+        "test_only_additional_medicare_threshold": "250000.00",
+        "test_only_additional_medicare_rate": "0.009",
+        "test_only_eligible_qualified_business_income": "10000.00",
+        "test_only_qbi_deduction_rate": "0.20",
+        "test_only_qbi_deduction_limit": "1200.00"
+      },
+      "expected": {"additional_medicare_tax": "27.00", "additional_medicare_unpaid": "17.00", "qbi_deduction": "1200.00", "qbi_change_to_agi": "0.00"},
+      "counterexample": "Submit the same prepayment in both withholding fields. Reject the duplicate or credit it once with its original attribution."
+    },
+    {
+      "id": "partial-year-rmd-and-qcd",
+      "scope": "Extend the opening-history audit across IRA, QCD, withholding and workplace obligations.",
+      "inputs": {
+        "tax_year": 2026,
+        "projection_start": "2026-07-01",
+        "owner_id": "a",
+        "owner_date_of_birth": "1952-01-01",
+        "ira_prior_year_end": "25500.00",
+        "traditional_401k_prior_year_end": "25500.00",
+        "test_only_divisor_for_both": "25.5",
+        "ira_payment": {"date": "2026-05-15", "gross_taxable": "300.00", "federal_withholding": "30.00", "net_cash": "270.00"},
+        "ira_qcd": {"date": "2026-05-20", "amount": "200.00", "qualified": true},
+        "workplace_status": "former_employer",
+        "workplace_ytd_distributions": "0.00",
+        "residual_payment_date": "2026-11-15"
+      },
+      "expected": {"remaining_ira_rmd": "500.00", "remaining_401k_rmd": "1000.00", "prior_taxable_ira_amount": "300.00", "prior_withholding_credit": "30.00", "historical_cash_reposted": "0.00"},
+      "counterexample": "Move the QCD to the wrong owner, duplicate the cash posting, or classify the net deposit as gross. Reject the inconsistent reconciliation."
+    },
+    {
+      "id": "deferred-first-rmd",
+      "scope": "Keep a deferred first RMD distinct from the following year's obligation.",
+      "inputs": {
+        "owner_date_of_birth": "1953-01-01",
+        "owner_id": "a",
+        "account_id": "a-401k",
+        "workplace_status": "former_employer",
+        "first_distribution_year": 2026,
+        "first_payment_election": "defer_to_following_year",
+        "first_required_amount": "1000.00",
+        "first_required_deadline": "2027-04-01",
+        "first_payment": {"date": "2027-03-31", "amount": "1000.00"},
+        "second_required_amount": "1100.00",
+        "second_payment": {"date": "2027-12-31", "amount": "1100.00"}
+      },
+      "expected": {"2026_cash_and_taxable_distribution": "0.00", "2027_cash_and_taxable_distribution": "2100.00", "distinct_obligation_count": 2},
+      "counterexample": "Move the first payment beyond its supplied April 1 deadline. Flag that obligation even if total payments for 2027 remain 2100.00."
+    },
+    {
+      "id": "inherited-ira",
+      "scope": "Capture beneficiary-specific rules and preserve inherited account identity.",
+      "inputs": {
+        "owner_id": "b",
+        "account_id": "b-inherited-ira",
+        "original_owner_death_date": "2025-06-15",
+        "original_owner_died_after_required_beginning_date": true,
+        "beneficiary_relationship": "non-spouse",
+        "balance_at_2025_year_end": "10000.00",
+        "test_only_required_payment_2026": "400.00",
+        "test_only_account_empty_by": "2035-12-31",
+        "confirmed_cash_distribution_2026": "400.00"
+      },
+      "expected": {"2026_remaining": "0.00", "tracked_terminal_deadline": "2035-12-31", "merge_with_owners_own_ira": false},
+      "counterexample": "Remove the beneficiary classification or substitute a payment from the owner's personal IRA. Block the inherited account reconciliation."
+    },
+    {
+      "id": "missouri-workplace-rmd",
+      "scope": "Apply a versioned Missouri workplace-RMD classification with an explicit provenance trail.",
+      "inputs": {
+        "tax_year": 2026,
+        "filing_status": "married_filing_jointly",
+        "residency": "full_year_resident",
+        "workplace_rmd": {"owner_id": "a", "account_id": "a-401k", "federally_taxable": "1000.00"},
+        "ira_rmd": {"owner_id": "b", "account_id": "b-ira", "federally_taxable": "500.00"},
+        "state_withholding_a": "50.00",
+        "test_only_state_liability_after_classification": "35.00"
+      },
+      "expected": {"unclassified_401k_rmd": "blocked", "classified_state_refund": "15.00", "workplace_and_ira_remain_distinguishable": true},
+      "counterexample": "Remove the classification or select a different rule year. Do not fall back to the IRA classification."
+    },
+    {
+      "id": "taxable-sale-and-ira-basis",
+      "scope": "Extend capital-gains and taxable-withdrawal inputs while preserving cash and tax categories.",
+      "inputs": {
+        "taxable_lot": {"acquired": "2024-02-01", "sold": "2026-08-15", "gross_proceeds": "10000.00", "basis": "6000.00", "selling_costs": "100.00"},
+        "ira_distribution": {"amount": "5000.00", "confirmed_taxable": "4000.00", "confirmed_nontaxable_basis": "1000.00"},
+        "ira_withholding": "200.00"
+      },
+      "expected": {"sale_net_cash": "9900.00", "realized_long_term_gain": "3900.00", "ira_net_cash": "4800.00", "ira_ordinary_income": "4000.00"},
+      "counterexample": "Remove lot basis or make the IRA taxable plus nontaxable split exceed the distribution. Reject the incomplete classification."
+    },
+    {
+      "id": "adaptive-spending",
+      "scope": "Evaluate the boundary at which an explicit spending rule reduces discretionary spending.",
+      "inputs": {
+        "monthly_essential": "2000.00",
+        "monthly_discretionary": "1000.00",
+        "prior_year_return_trigger_at_or_below": "-0.10",
+        "discretionary_reduction_rate": "0.20",
+        "observed_returns": ["-0.10", "-0.0999"]
+      },
+      "expected": {"monthly_spending_at_trigger": "2800.00", "monthly_spending_above_trigger": "3000.00", "essential_spending_in_both_cases": "2000.00"},
+      "counterexample": "Escalate a shortage below the essential-spending floor without silently reducing essential spending."
+    },
+    {
+      "id": "reserve-and-conversion-backoff",
+      "scope": "Choose the conversion amount that respects tax headroom, remaining pretax balance and the owner's cash reserve.",
+      "inputs": {
+        "owner_id": "a",
+        "requested_conversion": "12000.00",
+        "tax_bracket_headroom": "8000.00",
+        "pretax_balance_after_rmd": "9000.00",
+        "owner_cash_before_conversion_tax": "20600.00",
+        "owner_minimum_cash_reserve": "20000.00",
+        "other_owner_cash": "100000.00",
+        "test_only_incremental_rate": "0.10",
+        "test_only_conversion_increment": "0.10",
+        "test_only_tax_rounding": "half-up to cents"
+      },
+      "expected": {"approved_conversion": "6000.00", "incremental_tax": "600.00", "ending_owner_cash": "20000.00", "conversion_household_cash_inflow": "0.00"},
+      "counterexample": "Try a conversion of 6000.10. Under the test rounding rule it produces 600.01 in additional tax and must back off."
+    },
+    {
+      "id": "conversion-optimization",
+      "scope": "Compare fully evaluated conversion schedules under an explicit objective and constraints.",
+      "inputs": {
+        "years": [2026, 2027],
+        "minimum_ending_cash_reserve": "20000.00",
+        "required_total_conversion": "6000.00",
+        "objective": "Minimize combined modeled tax and Medicare surcharges over the supplied horizon.",
+        "test_only_candidate_outcomes": [
+          {"id": "all-first-year", "conversions": ["6000.00", "0.00"], "tax": "600.00", "surcharges": "350.00", "minimum_cash": "20300.00"},
+          {"id": "split", "conversions": ["3000.00", "3000.00"], "tax": "700.00", "surcharges": "0.00", "minimum_cash": "20100.00"},
+          {"id": "all-second-year", "conversions": ["0.00", "6000.00"], "tax": "650.00", "surcharges": "0.00", "minimum_cash": "19900.00"}
+        ]
+      },
+      "expected": {"selected_candidate": "split", "combined_cost": "700.00", "infeasible_candidate": "all-second-year"},
+      "counterexample": "Remove the split candidate. Choose the remaining feasible schedule and disclose its higher combined cost."
+    },
+    {
+      "id": "spousal-and-survivor-transition",
+      "scope": "Change benefits and household assumptions when entitlement or survival changes.",
+      "inputs": {
+        "owner_a_death": "2026-06-14",
+        "owner_b_own_monthly_benefit": "1100.00",
+        "owner_b_confirmed_spousal_top_up": "200.00",
+        "owner_b_confirmed_survivor_total": "1800.00",
+        "owner_b_survivor_entitlement_starts": "2026-07-01",
+        "owner_a_final_confirmed_entitlement_month": "2026-05-01",
+        "receipt_lag_months": 1,
+        "household_spending_before_transition": "4000.00",
+        "survivor_spending_from_2026_07": "2800.00",
+        "filing_status_by_year": {"2026": "married_filing_jointly", "2027": "single"}
+      },
+      "expected": {"owner_a_final_receipt_month": "2026-06-01", "owner_b_july_receipt": "1300.00", "owner_b_august_receipt": "1800.00", "july_household_spending": "2800.00", "2027_filing_status": "single"},
+      "counterexample": "Do not add the full survivor payment to the existing benefit and spousal top-up."
+    },
+    {
+      "id": "medicare-net-benefit-and-exceptions",
+      "scope": "Reconcile benefits with withheld premiums and retain effective dates and provenance for premium adjustments.",
+      "inputs": {
+        "owner_id": "a",
+        "gross_benefit": "1000.00",
+        "premium_withheld": "250.00",
+        "observed_net_deposit": "750.00",
+        "adjustment": {"type": "appeal", "approved_monthly_premium": "200.00", "effective_month": "2026-09-01", "refund_deposit_date": "2026-11-01", "affected_months": 2}
+      },
+      "expected": {"original_cash_increase": "750.00", "new_monthly_cash_increase": "800.00", "one_time_refund": "100.00", "second_cash_charge_for_withheld_premium": "0.00"},
+      "counterexample": "Supply a net deposit of 749.99 with the same stated gross amount and withholding. Flag the discrepancy."
+    },
+    {
+      "id": "debt-amortization",
+      "scope": "Generate and reconcile payments under explicit loan assumptions.",
+      "inputs": {
+        "start_principal": "1200.00",
+        "test_only_monthly_rate": "0.01",
+        "scheduled_payment": "112.00",
+        "payment_dates": ["2026-04-01", "2026-05-01"],
+        "extra_principal_after_first_payment": "100.00",
+        "extra_principal_source_posting_id": "extra-loan-payment-01"
+      },
+      "expected": {"first_interest": "12.00", "first_scheduled_principal": "100.00", "second_interest_after_extra_principal": "10.00", "second_scheduled_principal": "102.00", "closing_principal": "898.00", "cash_paid": "324.00"},
+      "counterexample": "Submit the same verified transaction ID as both a debt payment and a spending entry. Detect the duplicate source posting."
+    },
+    {
+      "id": "dated-investment-accrual",
+      "scope": "Apply investment changes around a dated contribution.",
+      "inputs": {
+        "starting_balance": "100.00",
+        "opening_price_index": "1.00",
+        "contribution": {"date": "2026-07-01", "amount": "105.00", "price_index": "1.05"},
+        "closing_price_index": "1.10",
+        "event_rule": "Value existing holdings at each event index before posting the event."
+      },
+      "expected": {"investment_value_before_contribution": "105.00", "closing_value": "220.00", "total_investment_gain": "15.00"},
+      "counterexample": "Change the contribution date and its index. The result must reflect a different exposure period."
+    },
+    {
+      "id": "sequence-and-monte-carlo",
+      "scope": "Use explicit return paths to validate the stochastic summary deterministically.",
+      "inputs": {
+        "starting_balance": "100.00",
+        "withdrawal_after_each_annual_return": "10.00",
+        "end_balance_success_floor": "79.00",
+        "equally_weighted_paths": [["0.10", "-0.10"], ["-0.10", "0.10"]],
+        "seed_for_generated_runs": 2026
+      },
+      "expected": {"path_ending_balances": ["80.00", "78.00"], "success_rate": "0.50", "generated_same_seed_reproducible": true},
+      "counterexample": "Apply identical averaged returns to both paths. The result would hide the sequence-of-returns effect and fail the expected balances."
+    },
+    {
+      "id": "versioned-scenario-persistence",
+      "scope": "Save, retry, compare and promote a changed plan while retaining historical inputs and rules.",
+      "inputs": {
+        "base_version": 1,
+        "scenario_id": "smaller-cash-gift",
+        "replacement_transaction_id": "synthetic-cash-gift",
+        "original_cash_gift": "10.00",
+        "replacement_cash_gift": "6.00",
+        "idempotency_key": "synthetic-run-v1-small-gift",
+        "promote_after_run": true
+      },
+      "expected": {"baseline_ending_checking": "1051.10", "variant_ending_checking": "1055.10", "run_count_for_key": 1, "promoted_version": 2, "original_version_unchanged": true},
+      "counterexample": "Retry with the same key but a different gift amount. Reject the conflicting retry and preserve the first run."
+    },
+    {
+      "id": "reporting-and-exports",
+      "scope": "Expose traceable annual results and underlying posting dates through reports or exports.",
+      "inputs": {"scenario_id": "synthetic-household-extended", "report_year": 2026, "requested_views": ["annual_household", "annual_accounts", "annual_debts", "dated_ledger"], "requested_export_formats": ["csv", "json"]},
+      "expected": {"annual_household_rows": 1, "annual_account_rows": 4, "annual_debt_rows": 1, "cash_surplus": "926.10", "hidden_historical_postings_in_forecast_ledger": 0},
+      "counterexample": "Filter the ledger to the report year and roll it up again. Export totals must still tie to the API and retain the run's rule and engine versions."
+    }
+  ]
+}
