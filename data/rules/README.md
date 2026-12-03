@@ -4,6 +4,11 @@ The engine does not hard-code tax, Medicare, RMD, Social Security, or IRMAA valu
 Each dataset records its ID, type, jurisdiction, applicable year, version, legal
 status, values, source provenance, and any projection assumptions.
 
+Use projected rules only when explicitly selected for the planning run.
+Record the selected dataset, provenance, and assumptions. Plan preflight
+takes those selections in `projected_rule_dataset_ids`. An unselected
+projected dataset is a readiness blocker.
+
 RMD/QCD datasets use `effective_from` and `effective_to`. Projections select the latest
 applicable version for each year for durable rules. QCD exclusion limits are
 explicit for 2026 and 2027; an open-ended effective window never extrapolates an

@@ -8,6 +8,11 @@
 - **Infrastructure:** PostgreSQL, SQLAlchemy, Alembic and rule-data loaders.
 - **API:** FastAPI adapter only.
 
+The engine and domain are independent of FastAPI, SQLAlchemy, PostgreSQL,
+reporting, and UI code. Frontend, CLI, and notebook callers use the adapter or
+application services. Preserve immutable plan inputs and generated ledger
+results.
+
 ## Persistence
 
 Relational tables hold households, plans, immutable plan versions, runs and
@@ -27,33 +32,50 @@ directly and never depends on sibling HTTP calls or a stored user account.
 
 ## Transaction timing
 
-The current projection engine uses a temporary deterministic annual convention:
+Opening balances are as of `plan.start_date`. The engine applies the full
+configured annual return in a complete calendar year and simple inclusive
+actual-day proration in a partial year, using the number of days in that calendar
+year. A year-specific return overrides the account default. Growth posts before
+generated and declared transactions in both annual and dated modes. Dated
+postings follow the [projection timing rules](calculators.md#release-boundary),
+with no investment accrual between transactions.
 
-1. Apply annual growth to each beginning-of-year account balance.
-2. Apply generated income transactions.
-3. Apply plan transactions in their declared order.
-4. Calculate supported federal ordinary-income tax and apply its cash payment.
+Cash accounts default to zero return. They receive spendable income and fund
+spending, contributions, and cash charitable gifts. Negative cash balances are
+rejected unless the plan explicitly enables them. Roth conversions are explicit
+account transfers with no spendable household cash. Spendable W-2 cash already
+reflects withholding. Credit that withholding once in tax settlement and keep
+gross income, taxable income, AGI, MAGI, and tax liability distinct.
 
-This convention is intentionally simple and must be replaced or made configurable before
-modeling intra-year transaction dates or sequence-of-returns effects.
+## Reconciliation
 
-Cash accounts default to a zero annual return. They receive spendable income and fund
-spending, contributions, and cash charitable gifts. Negative cash balances are rejected
-unless a plan explicitly enables them. Roth conversions and internal transfers move value
-between accounts without affecting household spendable cash.
+The engine reconciles account balances and household cash annually and fails
+the projection when the difference exceeds $0.01.
 
-For 2026 married-filing-jointly projections, federally taxable pension income and
-Roth conversions form the supported ordinary-income subtotal. Roth conversions are
-taxable but not spendable. Federal tax is paid from the explicitly configured cash
-account and participates in household cash-flow reconciliation.
+```text
+Account ending balance =
+  beginning balance + growth + income + contributions + transfers in
+  - spending - withdrawals - transfers out
+
+Household surplus or deficit =
+  spendable income + cash withdrawals + federal refunds + Missouri refunds
+  - spending - contributions - federal tax payments - Missouri tax payments
+  - Medicare costs
+```
+
+Account aggregates include income in contributions and spending in withdrawals.
+Ledger entries retain explicit transaction types and link material results to
+inputs, transactions, and applied rule versions.
+
+## Social Security timing
 
 Social Security entitlement and cash receipt are distinct. Receipt defaults to the
 following month; projections filter receipts by the active date window and tax year.
 COLA follows the entitlement month, so a December benefit received in January
 does not get January's COLA. A confirmed benefit period can end at an explicit
 entitlement month and a replacement period can start afterward. Exact payment
-days and entitlement calculations remain unmodeled. Recurring income is clipped to the projection period; partial boundary
-months require an explicit annual override when the model cannot infer the amount.
+days and entitlement calculations remain unmodeled. Recurring income is clipped
+to the projection period. Partial boundary months require an explicit annual override when the model cannot infer the amount.
 
 Social Security taxation uses the plan's effective filing status and supported
 provisional-income components for that tax year, including half of gross Social
@@ -62,4 +84,8 @@ Only the taxable benefit enters federal ordinary income.
 
 ## Reproducibility
 
-Every run records engine, plan-schema and rule-dataset versions.
+Every run records engine, plan-schema and rule-dataset versions. Financial
+calculations are deterministic unless explicitly defined as stochastic.
+Identical inputs, assumptions, and rule versions produce identical results.
+See the [rule dataset guide](../data/rules/README.md) for rule selection and
+provenance.

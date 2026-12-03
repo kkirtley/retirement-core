@@ -87,6 +87,16 @@ def reconcile_rmd_postings(
     if sum(qcd_paid.values(), Decimal("0")) != result.qcd:
         raise LedgerReconciliationError("QCD totals do not reconcile to posted gifts")
     for group in groups.values():
+        if group.payment_status == "pending":
+            if (
+                group.group_type is not RmdObligationGroupType.TRADITIONAL_401K_PLAN
+                or group.group_id in rmd_paid
+                or group.payment_date is not None
+                or group.taxable_amount != 0
+                or group.ytd_paid != 0
+            ):
+                raise LedgerReconciliationError("Pending workplace RMD contains a payment")
+            continue
         offset = (
             owner_offsets.get(group.owner_id, Decimal("0"))
             if group.group_type is RmdObligationGroupType.IRA_OWNER_AGGREGATE

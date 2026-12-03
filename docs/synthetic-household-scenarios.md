@@ -179,8 +179,8 @@ items beyond the ordinary-income projection's scope.
 
 Executable tests now cover `readiness-evidence`, `rule-horizon`,
 `adaptive-spending`, `reserve-and-conversion-backoff`,
-`spousal-and-survivor-transition`, `self-employment-settlement`, and
-`partial-year-rmd-and-qcd`. The remaining catalog cases specify future behavior.
+`spousal-and-survivor-transition`, `self-employment-settlement`, `partial-year-rmd-and-qcd`, and
+`deferred-first-rmd`. The remaining catalog cases specify future behavior.
 
 The [development cases](../examples/synthetic_household_development_cases.json)
 specify concrete inputs, expected outcomes, and a counterexample for each gap.

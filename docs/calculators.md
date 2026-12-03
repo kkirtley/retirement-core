@@ -22,6 +22,13 @@ Rule-backed responses disclose the dataset ID and status. Known capability error
 return 422 with an error code and available information about the year and source.
 Missing rules and a calculated zero are different results.
 
+In Swagger UI, the `rmd/ytd` example uses a 2026 IRA with a $237,000 prior
+December 31 balance and a $3,000 gross payment before the December 3
+projection start. Expect $10,000 required, $3,000 paid, and $7,000 remaining.
+Use a supported tax year matching the projection start year. Omit
+`workplace_plan_rmd` for an IRA and use an empty `payments` array if nothing
+has been paid.
+
 ## Composition and scenarios
 
 - For an RMD/QCD comparison, calculate the RMD once. Submit those same inputs to
@@ -109,6 +116,28 @@ evidence. Use empty activity lists to declare zero pre-start IRA debits.
 plans without QCDs. Those postings represent fully taxable gross cash distributions
 with zero withholding, and an empty list explicitly declares zero pre-start
 distributions. Supply one IRA evidence format per plan.
+
+### Deferred first Traditional 401(k) RMD
+
+In dated mode, set `workplace_plan_rmd.first_rmd_payment_timing` to
+`defer_to_following_year`. An optional `first_rmd_payment_date` selects the
+posting date in that following calendar year. It defaults to the inclusive
+April 1 deadline. The ordinary payment date for that year remains controlled
+by `plan.rmd_qcd_payment_dates_by_year`, with the deferred payment first when
+both post on the same day. The original distribution year and its valuation
+are required in the projection.
+
+Each obligation keeps its own distribution year, prior December 31 balance,
+divisor, deadline, and rule version. In the ledger, the first obligation uses
+a separate ID. Cash and taxable income follow the posting year, and annual
+gross RMD totals describe obligations arising in that year. A deferred
+obligation outside the current projection period is pending. A following-year
+payment after April 1 posts as scheduled and is flagged as paid late. The
+projection does not calculate excise tax. The dated workplace obligation
+result exposes `payment_date` and `payment_status`.
+
+The deadline and valuation rules come from [Treasury Decision 10001,
+26 CFR 1.401(a)(9)-5](https://www.govinfo.gov/content/pkg/FR-2024-07-19/html/2024-14542.htm).
 
 ### Scheduled debt payments
 

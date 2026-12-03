@@ -1,11 +1,42 @@
-# API-DOCS-01 verification and review
+# Developer API verification and review
+
+## Developer API smoke test
+
+Start the development server from the [WSL/Linux setup](../README.md#setup)
+with `make run`. Open [Swagger UI](http://localhost:8000/docs) and confirm it
+loads the [generated OpenAPI schema](http://localhost:8000/openapi.json). A
+deployment may use a different API prefix or require access at its network
+boundary. Use synthetic inputs in interactive docs.
+
+Run **health** first, then **calculations → Calculate account growth**.
+Select **Try it out**, keep the built-in example, and execute it. Expect HTTP
+200 with `{"growth":"50.00","ending_balance":"1050.00"}`. The **plans** and
+**runs** operations also provide synthetic examples.
+
+For a fuller smoke test, POST [baseline_plan.json](../examples/baseline_plan.json)
+to `/api/v1/runs`. POSTing
+[unsupported_tax_year.json](../examples/unsupported_tax_year.json) to the same
+endpoint should return HTTP 422 with `missing_federal_rules` for 2033. A
+`detail` array describes request validation. A `detail` object gives the
+calculation error code, message, and related year or input identifiers.
+
+Keep operation IDs stable and maintain summaries, typed requests and
+responses, status and error responses, applicable access requirements, and
+synthetic examples. Update the quick start and document material compatibility
+effects when API behavior changes. During implementation, use
+`pytest tests/test_api.py tests/test_calculator_api.py` for targeted checks.
+Verify the generated schema, exercise the documented request, and validate
+Swagger in a browser. The automated workflow below includes the targeted tests
+and the full `make pre` gate.
+
+## API-DOCS-01 verification and review
 
 Run these commands from the repository root in an authorized Ubuntu/WSL
 terminal with a reviewed synthetic checkout, no local `.env`, and the Python
 3.14 virtual environment activated. The terminal needs write access to
 `docs/agent-handoffs/generated/` to record the evidence.
 
-## Verify the candidate
+### Verify the candidate
 
 ```bash
 . .venv/bin/activate
@@ -20,7 +51,7 @@ revision and 13 operation IDs, the approved plan preflight addition, and the
 422 response bodies. Successful automation prints the tested scope SHA-256.
 The packet is `awaiting_browser` until the owner records the browser check.
 
-## Record the browser check and start review
+### Record the browser check and start review
 
 Use `make run` in an authorized local terminal if a server is needed. Open
 `http://127.0.0.1:8000/docs`, confirm that Swagger loads the schema, and execute

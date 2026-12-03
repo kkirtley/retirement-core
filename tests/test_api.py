@@ -92,6 +92,22 @@ def test_openapi_growth_example_matches_behavior() -> None:
     )
 
 
+def test_openapi_rmd_ytd_example_reconciles_ira_payment() -> None:
+    client = TestClient(create_app())
+    path = "/api/v1/calculations/rmd/ytd"
+    operation = client.get("/openapi.json").json()["paths"][path]["post"]
+    examples = operation["requestBody"]["content"]["application/json"]["examples"]
+
+    response = client.post(path, json=examples["ira_partial_payment"]["value"])
+
+    assert response.status_code == 200, response.text
+    [obligation] = response.json()["calculation"]
+    assert obligation["required"] == "10000.00"
+    assert obligation["paid"] == "3000.00"
+    assert obligation["remaining"] == "7000.00"
+    assert obligation["source_posting_ids"] == ["paid"]
+
+
 def test_openapi_preflight_example_reports_missing_evidence() -> None:
     client = TestClient(create_app())
     path = "/api/v1/plans/preflight"

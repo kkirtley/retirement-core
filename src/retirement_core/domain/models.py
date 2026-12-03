@@ -59,9 +59,22 @@ class WorkplacePlanRmdInput(BaseModel):
     employment_end_date: date | None = None
     taxable_rmd_destination_account_id: str | None = None
     first_rmd_payment_timing: RmdFirstPaymentTiming = RmdFirstPaymentTiming.DISTRIBUTION_YEAR
+    first_rmd_payment_date: date | None = Field(
+        default=None,
+        description=(
+            "Posting date for a deferred first Traditional 401(k) RMD in dated mode. "
+            "Must be in the following calendar year. Defaults to the April 1 deadline."
+        ),
+        examples=["2027-03-31"],
+    )
 
     @model_validator(mode="after")
     def validate_timing_configuration(self) -> WorkplacePlanRmdInput:
+        if (
+            self.first_rmd_payment_date is not None
+            and self.first_rmd_payment_timing is not RmdFirstPaymentTiming.DEFER_TO_FOLLOWING_YEAR
+        ):
+            raise ValueError("first_rmd_payment_date requires defer_to_following_year")
         if self.rmd_timing_rule is WorkplaceRmdTimingRule.LATER_OF_RETIREMENT:
             if self.employer_status is not WorkplacePlanStatus.CURRENT_EMPLOYER:
                 raise ValueError("LATER_OF_RETIREMENT requires CURRENT_EMPLOYER status")
@@ -800,6 +813,16 @@ class AnnualRmdObligationGroupResult(BaseModel):
     rule_dataset_id: str
     timing_rule: str
     timing_provenance: str
+    payment_date: date | None = Field(
+        default=None, description="Actual modeled posting date for a dated workplace RMD."
+    )
+    payment_status: Literal["pending", "paid_on_time", "paid_late"] | None = Field(
+        default=None,
+        description=(
+            "Status of a positive dated workplace obligation. Pending means no payment "
+            "posted through the result period. The deadline is inclusive."
+        ),
+    )
 
 
 class AnnualSocialSecurityBenefit(BaseModel):

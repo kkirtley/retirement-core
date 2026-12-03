@@ -1,8 +1,10 @@
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
+from retirement_core.application.services import ProjectionService
 from retirement_core.domain.enums import (
     FilingStatus,
     RmdFirstPaymentTiming,
@@ -294,7 +296,7 @@ def test_401k_destination_and_live_balance_failures(
         _run(_request([_plan_401k(annual_return="-1"), _cash()]), federal_rules, rmd_rules)
 
 
-def test_first_rmd_distribution_year_and_deferred_election(
+def test_first_rmd_distribution_year_and_annual_mode_deferral_guard(
     federal_rules: FederalTaxRules, rmd_rules: RmdQcdRules
 ) -> None:
     result = _run(
@@ -310,7 +312,7 @@ def test_first_rmd_distribution_year_and_deferred_election(
     assert group.payment_deadline.isoformat() == "2027-04-01"
     assert _rmd_entries(result)[0].amount == group.required_amount
 
-    with pytest.raises(ValueError, match=r"DEFER_TO_FOLLOWING_YEAR.*not implemented"):
+    with pytest.raises(ValueError, match="defer_to_following_year requires dated"):
         _run(
             _request(
                 [
@@ -323,6 +325,110 @@ def test_first_rmd_distribution_year_and_deferred_election(
             federal_rules,
             rmd_rules,
         )
+
+
+def _deferred_request(
+    payment_date: str | None, *, start: str = "2026-01-01", end: str = "2027-12-31"
+) -> ProjectionRequest:
+    account = _plan_401k(
+        "a-401k",
+        balance="26500",
+        first_payment_timing=RmdFirstPaymentTiming.DEFER_TO_FOLLOWING_YEAR.value,
+    )
+    account["annual_return_overrides"] = {2026: "0.0584906"}
+    workplace = account["workplace_plan_rmd"]
+    assert isinstance(workplace, dict)
+    workplace["first_rmd_payment_date"] = payment_date
+    data = _request([account, _cash()], people=[_person(birth_date="1953-01-01")]).model_dump()
+    data["plan"].update(start_date=start, end_date=end)
+    if start >= "2027-01-01":
+        data["plan"]["accounts"][0]["annual_return_overrides"] = {}
+    data["options"].update(transaction_timing="dated")
+    return ProjectionRequest.model_validate(data)
+
+
+@pytest.mark.parametrize(
+    ("configured", "day", "status"),
+    [
+        ("2027-03-31", date(2027, 3, 31), "paid_on_time"),
+        (None, date(2027, 4, 1), "paid_on_time"),
+        ("2027-04-01", date(2027, 4, 1), "paid_on_time"),
+        ("2027-04-02", date(2027, 4, 2), "paid_late"),
+    ],
+)
+def test_deferred_first_rmd_catalog_case(configured: str | None, day: date, status: str) -> None:
+    provider = JsonRuleDatasetProvider(Path("data/rules"))
+    result = ProjectionService(provider).run(_deferred_request(configured))
+    first, second = result.annual_household
+    assert first.rmd_qcd_result is not None and second.rmd_qcd_result is not None
+    [pending] = first.rmd_qcd_result.obligation_groups
+    assert pending.payment_status == "pending" and pending.payment_date is None
+    paid = {group.distribution_year: group for group in second.rmd_qcd_result.obligation_groups}
+    assert paid[2026].group_id == pending.group_id != paid[2027].group_id
+    assert paid[2026].payment_deadline == date(2027, 4, 1)
+    assert paid[2027].payment_deadline == date(2027, 12, 31)
+    assert paid[2026].payment_status == status and paid[2026].payment_date == day
+    assert paid[2027].payment_status == "paid_on_time"
+    assert paid[2026].prior_year_end_balances == {"a-401k": Decimal("26500")}
+    assert paid[2027].prior_year_end_balances == {"a-401k": Decimal("28050")}
+    assert (paid[2026].required_amount, paid[2027].required_amount) == (1000, 1100)
+    assert [
+        (row.posting_date, row.amount, row.rmd_obligation_group_id) for row in _rmd_entries(result)
+    ] == [
+        (day, Decimal("1000"), paid[2026].group_id),
+        (date(2027, 12, 31), Decimal("1100"), paid[2027].group_id),
+    ]
+    assert first.federal_agi_result is not None and second.federal_agi_result is not None
+    assert first.federal_agi_result.federal_adjusted_gross_income == first.cash_surplus == 0
+    assert second.federal_agi_result.federal_adjusted_gross_income == second.cash_surplus == 2100
+    assert {(row.year, row.account_id): row.ending_balance for row in result.annual_accounts} == {
+        (2026, "a-401k"): Decimal("28050"),
+        (2026, "cash"): Decimal("0"),
+        (2027, "a-401k"): Decimal("25950"),
+        (2027, "cash"): Decimal("2100"),
+    }
+    assert bool(second.rmd_qcd_result.warnings) == (status == "paid_late")
+    _assert_reconciles(result)
+
+
+def test_deferred_first_rmd_pending_at_horizon() -> None:
+    provider = JsonRuleDatasetProvider(Path("data/rules"))
+    result = ProjectionService(provider).run(_deferred_request("2027-03-31", end="2027-02-28"))
+    final = result.annual_household[-1].rmd_qcd_result
+    assert final is not None
+    assert [row.payment_status for row in final.obligation_groups] == ["pending", "pending"]
+    assert not _rmd_entries(result)
+
+
+@pytest.mark.parametrize(
+    ("day", "start", "message"),
+    [
+        ("2026-12-31", "2026-01-01", "must be in 2027"),
+        ("2027-03-31", "2027-01-01", "requires its original distribution year"),
+    ],
+)
+def test_deferred_first_rmd_requires_valid_payment_year_and_basis(
+    day: str, start: str, message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        ProjectionService(JsonRuleDatasetProvider(Path("data/rules"))).run(
+            _deferred_request(day, start=start)
+        )
+
+
+@pytest.mark.parametrize("date_override", [date(2027, 3, 30), date(2027, 3, 31)])
+def test_deferred_first_rmd_precedes_the_regular_payment(date_override: date) -> None:
+    data = _deferred_request("2027-03-31").model_dump()
+    data["plan"]["rmd_qcd_payment_dates_by_year"] = {2027: date_override}
+    request = ProjectionRequest.model_validate(data)
+    service = ProjectionService(JsonRuleDatasetProvider(Path("data/rules")))
+    if date_override.day == 30:
+        with pytest.raises(ValueError, match="cannot precede its deferred first payment"):
+            service.run(request)
+    else:
+        entries = _rmd_entries(service.run(request))
+        assert [entry.amount for entry in entries] == [1000, 1100]
+        assert all(entry.posting_date == date_override for entry in entries)
 
 
 def test_missouri_fails_closed_for_401k_rmd(

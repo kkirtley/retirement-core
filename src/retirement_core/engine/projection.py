@@ -1,5 +1,6 @@
 from calendar import isleap, monthrange
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from functools import partial
@@ -80,6 +81,8 @@ from retirement_core.engine.qbi import calculate_qbi_deduction
 from retirement_core.engine.rmd_qcd import (
     AccountRmdResult,
     RmdAccountInput,
+    RmdObligationCalculationResult,
+    RmdObligationResult,
     RmdOwnerInput,
     calculate_qcd,
     calculate_rmd,
@@ -99,6 +102,12 @@ from retirement_core.rules.self_employment_tax import FederalSelfEmploymentTaxRu
 
 _PRETAX_ACCOUNT_TYPES = {AccountType.TRADITIONAL_IRA, AccountType.TRADITIONAL_401K}
 _CENT = Decimal("0.01")
+
+
+@dataclass(frozen=True)
+class _DeferredFirstRmd:
+    obligation: RmdObligationResult
+    posting_date: date
 
 
 def run_projection(
@@ -205,6 +214,16 @@ def _run_projection(
     accounts = {account.id: account for account in plan.accounts}
     if len(accounts) != len(plan.accounts):
         raise ValueError("Account IDs must be unique")
+    if not dated and any(
+        account.workplace_plan_rmd is not None
+        and account.workplace_plan_rmd.first_rmd_payment_timing
+        is RmdFirstPaymentTiming.DEFER_TO_FOLLOWING_YEAR
+        for account in accounts.values()
+    ):
+        raise CalculationInputError(
+            "deferred_first_rmd_requires_dated_timing",
+            "defer_to_following_year requires dated transaction timing",
+        )
 
     balances = {account.id: account.starting_balance for account in plan.accounts}
     opening_reconciliation = (
@@ -235,6 +254,7 @@ def _run_projection(
             )
         federal_tax_rules_by_year[federal_tax_rules.tax_year] = federal_tax_rules
     completed_irmaa_tax_records: dict[int, IrmaaTaxRecordInput] = {}
+    deferred_first_rmds: dict[str, _DeferredFirstRmd] = {}
 
     first_year = plan.start_date.year
     last_year = plan.end_date.year
@@ -339,33 +359,65 @@ def _run_projection(
             if audit_history is not None
             else beginning_balances
         )
-        if early and rmd_rules is not None:
-            _reject_early_pretax_movements(
-                early, plan, accounts, prior_year_end_balances, year, rmd_rules
-            )
-        year_entries.extend(_post_transactions(early, accounts, balances, activity, plan))
         if requires_rmd_qcd:
-            try:
-                rmd_qcd_rules = rmd_qcd_rules_by_year[year]
-            except KeyError as error:
+            if rmd_rules is None:
                 raise ValueError(
                     f"No applicable RMD/QCD rule dataset exists for projection year {year}"
-                ) from error
+                )
+            year_end = date(year, 12, 31)
+            if not (
+                rmd_rules.effective_from <= year_end
+                and (rmd_rules.effective_to is None or year_end <= rmd_rules.effective_to)
+            ):
+                raise ValueError(
+                    f"RMD/QCD dataset {rmd_rules.dataset_id} is not effective for {year}"
+                )
             if audit_history is None:
-                _fail_for_partial_first_year_rmd(request, year, rmd_qcd_rules)
+                _fail_for_partial_first_year_rmd(request, year, rmd_rules)
+            owner_inputs, account_inputs = _rmd_inputs(plan, prior_year_end_balances)
+            obligations = calculate_rmd_obligations(year, owner_inputs, account_inputs, rmd_rules)
+            carried = deferred_first_rmds
+            deferred_first_rmds = _elect_first_rmd_deferrals(
+                obligations, accounts, first_year, rmd_rules
+            )
+            deferred_payments = _scheduled_first_rmd_payments(
+                carried, accounts, plan, year, growth_period_end, payment_date
+            )
+            _reject_early_pretax_movements(
+                early, plan_transactions, accounts, obligations, carried, deferred_first_rmds
+            )
+            if deferred_payments:
+                # Deferred RMDs precede ordinary RMDs and other postings on the same day.
+                early = sorted(
+                    deferred_payments + early,
+                    key=lambda item: item.posting_date or growth_period_end,
+                )
+            early_entries = _post_transactions(early, accounts, balances, activity, plan)
+            year_entries.extend(early_entries)
+            carried_entries = [
+                entry
+                for entry in early_entries
+                if entry.transaction_type is TransactionType.RMD_DISTRIBUTION
+            ]
             rmd_qcd_result, generated_entries, historical_tax_entries = _apply_annual_rmd_qcd(
                 request,
-                year,
-                prior_year_end_balances,
+                owner_inputs,
+                account_inputs,
+                obligations,
                 accounts,
                 balances,
                 activity,
-                rmd_qcd_rules,
+                rmd_rules,
                 audit_history=audit_history,
                 payment_date=payment_date,
+                issued_deferrals=deferred_first_rmds,
+                carried_deferrals=carried,
+                carried_entries=carried_entries,
             )
-            reconcile_rmd_postings(rmd_qcd_result, generated_entries, accounts)
+            reconcile_rmd_postings(rmd_qcd_result, [*carried_entries, *generated_entries], accounts)
             year_entries.extend(generated_entries)
+        else:
+            year_entries.extend(_post_transactions(early, accounts, balances, activity, plan))
         year_entries.extend(_post_transactions(pending, accounts, balances, activity, plan))
         tax_entries = [*historical_tax_entries, *year_entries]
 
@@ -685,14 +737,9 @@ def _growth_period(plan: PlanInput, year: int) -> tuple[date, date, Decimal]:
     return period_start, period_end, Decimal(active_days) / Decimal(days_in_year)
 
 
-def _fail_for_partial_first_year_rmd(
-    request: ProjectionRequest,
-    year: int,
-    rules: RmdQcdRules,
-) -> None:
-    plan = request.plan
-    if year != plan.start_date.year or plan.start_date == date(year, 1, 1):
-        return
+def _rmd_inputs(
+    plan: PlanInput, prior_year_end_balances: dict[str, Decimal]
+) -> tuple[tuple[RmdOwnerInput, ...], tuple[RmdAccountInput, ...]]:
     owner_inputs = tuple(
         RmdOwnerInput(owner_id=person.id, date_of_birth=person.date_of_birth)
         for person in plan.people
@@ -702,10 +749,24 @@ def _fail_for_partial_first_year_rmd(
             account_id=account.id,
             owner_id=account.owner_id,
             account_type=account.account_type,
-            prior_year_end_balance=Decimal("0"),
+            prior_year_end_balance=prior_year_end_balances[account.id],
             workplace_plan_rmd=account.workplace_plan_rmd,
         )
         for account in plan.accounts
+    )
+    return owner_inputs, account_inputs
+
+
+def _fail_for_partial_first_year_rmd(
+    request: ProjectionRequest,
+    year: int,
+    rules: RmdQcdRules,
+) -> None:
+    plan = request.plan
+    if year != plan.start_date.year or plan.start_date == date(year, 1, 1):
+        return
+    owner_inputs, account_inputs = _rmd_inputs(
+        plan, dict.fromkeys((account.id for account in plan.accounts), Decimal("0"))
     )
     rmd = calculate_rmd(year, owner_inputs, account_inputs, rules)
     obligations = calculate_rmd_obligations(year, owner_inputs, account_inputs, rules)
@@ -832,10 +893,129 @@ def _medicare_transactions(
     return transactions
 
 
+def _elect_first_rmd_deferrals(
+    obligations: RmdObligationCalculationResult,
+    accounts: dict[str, AccountInput],
+    first_projection_year: int,
+    rules: RmdQcdRules,
+) -> dict[str, _DeferredFirstRmd]:
+    year = obligations.tax_year
+    deferrals: dict[str, _DeferredFirstRmd] = {}
+    for obligation in obligations.obligations:
+        deadline = obligation.payment_deadline
+        if (
+            obligation.group_type is not RmdObligationGroupType.TRADITIONAL_401K_PLAN
+            or not deadline
+        ):
+            continue
+        account_id = obligation.account_ids[0]
+        workplace = accounts[account_id].workplace_plan_rmd
+        if (
+            workplace is None
+            or workplace.first_rmd_payment_timing
+            is not RmdFirstPaymentTiming.DEFER_TO_FOLLOWING_YEAR
+        ):
+            continue
+        if deadline.year == year:
+            if year == first_projection_year:
+                raise CalculationInputError(
+                    "missing_first_rmd_basis",
+                    f"Deferred first RMD for account {account_id} requires its original "
+                    "distribution year and prior December 31 balance in the projection",
+                    year=year,
+                    source_ids=(account_id,),
+                )
+            continue
+        posting_date = workplace.first_rmd_payment_date or deadline
+        if posting_date.year != deadline.year:
+            raise CalculationInputError(
+                "invalid_first_rmd_payment_date",
+                f"first_rmd_payment_date for account {account_id} must be in {deadline.year}",
+                year=year,
+                source_ids=(account_id,),
+            )
+        if obligation.required_amount == 0:
+            continue
+        if not rules.tax_treatment.gross_rmd_is_ordinary_income:
+            raise ValueError(
+                "Deferred first RMDs require fully taxable Traditional 401(k) payments"
+            )
+        deferred = obligation.model_copy(
+            update={"group_id": f"traditional-401k-first:{year}:{account_id}"}
+        )
+        deferrals[obligation.group_id] = _DeferredFirstRmd(deferred, posting_date)
+    return deferrals
+
+
+def _scheduled_first_rmd_payments(
+    carried: dict[str, _DeferredFirstRmd],
+    accounts: dict[str, AccountInput],
+    plan: PlanInput,
+    year: int,
+    period_end: date,
+    ordinary_payment_date: date | None,
+) -> list[AnnualTransactionInput]:
+    payments: list[AnnualTransactionInput] = []
+    for item in carried.values():
+        account_id = item.obligation.account_ids[0]
+        within_period = item.posting_date <= period_end
+        if (
+            ordinary_payment_date is not None
+            and ordinary_payment_date < item.posting_date
+            and (within_period or year in plan.rmd_qcd_payment_dates_by_year)
+        ):
+            raise CalculationInputError(
+                "first_rmd_payment_order",
+                f"Ordinary RMD for account {account_id} on {ordinary_payment_date} cannot "
+                f"precede its deferred first payment on {item.posting_date}",
+                year=year,
+                source_ids=(account_id,),
+            )
+        if within_period:
+            payments.append(
+                _workplace_rmd_transaction(
+                    item.obligation,
+                    accounts[account_id],
+                    year,
+                    item.posting_date,
+                    deferred=True,
+                )
+            )
+    return payments
+
+
+def _workplace_rmd_transaction(
+    obligation: RmdObligationResult,
+    account: AccountInput,
+    year: int,
+    payment_date: date | None,
+    *,
+    deferred: bool = False,
+) -> AnnualTransactionInput:
+    workplace = account.workplace_plan_rmd
+    if workplace is None or workplace.taxable_rmd_destination_account_id is None:
+        raise ValueError(
+            f"Traditional 401(k) account {account.id} requires an explicit taxable RMD destination"
+        )
+    prefix = "taxable-rmd-401k-first" if deferred else "taxable-rmd-401k"
+    return AnnualTransactionInput(
+        id=f"{prefix}:{obligation.owner_id}:{account.id}:{year}",
+        year=year,
+        posting_date=payment_date,
+        transaction_type=TransactionType.RMD_DISTRIBUTION,
+        amount=obligation.required_amount,
+        source_account_id=account.id,
+        destination_account_id=workplace.taxable_rmd_destination_account_id,
+        rmd_obligation_group_id=obligation.group_id,
+        rmd_obligation_group_type=obligation.group_type,
+    )
+
+
 def _apply_annual_rmd_qcd(
     request: ProjectionRequest,
-    year: int,
-    prior_year_end_balances: dict[str, Decimal],
+    owner_inputs: tuple[RmdOwnerInput, ...],
+    account_inputs: tuple[RmdAccountInput, ...],
+    obligations: RmdObligationCalculationResult,
     accounts: dict[str, AccountInput],
     balances: dict[str, Decimal],
     activity: dict[str, AccountActivity],
@@ -843,28 +1023,13 @@ def _apply_annual_rmd_qcd(
     *,
     audit_history: OpeningHistory | None,
     payment_date: date | None,
+    issued_deferrals: dict[str, _DeferredFirstRmd],
+    carried_deferrals: dict[str, _DeferredFirstRmd],
+    carried_entries: list[TransactionLedgerEntry],
 ) -> tuple[AnnualRmdQcdResult, list[TransactionLedgerEntry], tuple[TransactionLedgerEntry, ...]]:
-    if not (
-        rules.effective_from <= date(year, 12, 31)
-        and (rules.effective_to is None or date(year, 12, 31) <= rules.effective_to)
-    ):
-        raise ValueError(f"RMD/QCD dataset {rules.dataset_id} is not effective for {year}")
-    owner_inputs = tuple(
-        RmdOwnerInput(owner_id=person.id, date_of_birth=person.date_of_birth)
-        for person in request.plan.people
-    )
-    account_inputs = tuple(
-        RmdAccountInput(
-            account_id=account.id,
-            owner_id=account.owner_id,
-            account_type=account.account_type,
-            prior_year_end_balance=prior_year_end_balances[account.id],
-            workplace_plan_rmd=account.workplace_plan_rmd,
-        )
-        for account in request.plan.accounts
-    )
+    year = obligations.tax_year
+    prior_year_end_balances = {a.account_id: a.prior_year_end_balance for a in account_inputs}
     rmd = calculate_rmd(year, owner_inputs, account_inputs, rules)
-    obligations = calculate_rmd_obligations(year, owner_inputs, account_inputs, rules)
     historical_tax_entries: tuple[TransactionLedgerEntry, ...] = ()
     prior_qcd_by_owner: dict[str, Decimal] = {}
     prior_rmd_paid_by_owner: dict[str, Decimal] = {}
@@ -1038,39 +1203,26 @@ def _apply_annual_rmd_qcd(
                 accounts=annual_accounts,
             )
         )
+    workplace_entries = {entry.rmd_obligation_group_id: entry for entry in carried_entries}
+    pending_groups = {deferred.obligation.group_id for deferred in issued_deferrals.values()}
     for obligation in obligations.obligations:
-        if obligation.group_type is not RmdObligationGroupType.TRADITIONAL_401K_PLAN:
+        if (
+            obligation.group_type is not RmdObligationGroupType.TRADITIONAL_401K_PLAN
+            or obligation.required_amount == 0
+            or obligation.group_id in issued_deferrals
+        ):
             continue
-        if obligation.required_amount == 0:
-            taxable_by_group[obligation.group_id] = Decimal("0")
+        carried = carried_deferrals.get(obligation.group_id)
+        if carried is not None and carried.obligation.group_id not in workplace_entries:
+            pending_groups.add(obligation.group_id)
             continue
         account_id = obligation.account_ids[0]
-        account = accounts[account_id]
-        workplace = account.workplace_plan_rmd
-        if workplace is None or workplace.taxable_rmd_destination_account_id is None:
-            raise ValueError(
-                "Traditional 401(k) account "
-                f"{account_id} requires an explicit taxable RMD destination"
-            )
-        if workplace.first_rmd_payment_timing is RmdFirstPaymentTiming.DEFER_TO_FOLLOWING_YEAR:
-            raise ValueError("DEFER_TO_FOLLOWING_YEAR first RMD payment timing is not implemented")
         if balances[account_id] < obligation.required_amount:
             raise ValueError(
                 f"Insufficient live Traditional 401(k) balance for RMD account {account_id}"
             )
-        transaction = AnnualTransactionInput(
-            id=f"taxable-rmd-401k:{obligation.owner_id}:{account_id}:{year}",
-            year=year,
-            posting_date=payment_date,
-            transaction_type=TransactionType.RMD_DISTRIBUTION,
-            amount=obligation.required_amount,
-            source_account_id=account_id,
-            destination_account_id=workplace.taxable_rmd_destination_account_id,
-            rmd_obligation_group_id=obligation.group_id,
-            rmd_obligation_group_type=RmdObligationGroupType.TRADITIONAL_401K_PLAN,
-        )
         entry = apply_transaction(
-            transaction,
+            _workplace_rmd_transaction(obligation, accounts[account_id], year, payment_date),
             accounts,
             balances,
             activity,
@@ -1079,97 +1231,81 @@ def _apply_annual_rmd_qcd(
         if not rules.tax_treatment.gross_rmd_is_ordinary_income:
             entry = entry.model_copy(update={"taxable_ordinary_income": Decimal("0")})
         entries.append(entry)
-        taxable_by_group[obligation.group_id] = entry.taxable_ordinary_income
-    warnings = (
-        (f"QCD target capacity shortfall: {qcd.unmet_target}",) if qcd.unmet_target > 0 else ()
+        workplace_entries[obligation.group_id] = entry
+
+    reported_obligations = [
+        issued_deferrals[item.group_id].obligation if item.group_id in issued_deferrals else item
+        for item in obligations.obligations
+    ]
+    reported_obligations.extend(item.obligation for item in carried_deferrals.values())
+    pending_groups.update(
+        item.obligation.group_id
+        for item in carried_deferrals.values()
+        if item.obligation.group_id not in workplace_entries
     )
+    workplace_taxable = sum(
+        (entry.taxable_ordinary_income for entry in workplace_entries.values()), Decimal("0")
+    )
+    workplace_gross = sum(
+        (
+            item.required_amount
+            for item in obligations.obligations
+            if item.group_type is RmdObligationGroupType.TRADITIONAL_401K_PLAN
+        ),
+        Decimal("0"),
+    )
+    warnings = (
+        [f"QCD target capacity shortfall: {qcd.unmet_target}"] if qcd.unmet_target > 0 else []
+    )
+    results = []
+    for item in reported_obligations:
+        payment = workplace_entries.get(item.group_id)
+        posting_date = payment.posting_date if payment is not None else None
+        status: Literal["pending", "paid_on_time", "paid_late"] | None = None
+        if item.group_id in pending_groups:
+            status = "pending"
+        elif posting_date is not None and item.payment_deadline is not None:
+            status = "paid_late" if posting_date > item.payment_deadline else "paid_on_time"
+            if status == "paid_late":
+                warnings.append(
+                    f"RMD obligation {item.group_id} paid on {posting_date} "
+                    f"after its {item.payment_deadline} deadline"
+                )
+        results.append(
+            AnnualRmdObligationGroupResult(
+                **item.model_dump(),
+                ytd_paid=(
+                    prior_rmd_paid_by_owner.get(item.owner_id, Decimal("0"))
+                    if item.group_type is RmdObligationGroupType.IRA_OWNER_AGGREGATE
+                    else Decimal("0")
+                ),
+                taxable_amount=(
+                    payment.taxable_ordinary_income
+                    if payment is not None
+                    else taxable_by_group.get(item.group_id, Decimal("0"))
+                ),
+                payment_date=posting_date,
+                payment_status=status,
+            )
+        )
     return (
         AnnualRmdQcdResult(
             year=year,
             rule_dataset_id=rules.dataset_id,
             configured_qcd_target=qcd.configured_household_target,
-            gross_rmd=rmd.household_rmd
-            + sum(
-                (
-                    item.required_amount
-                    for item in obligations.obligations
-                    if item.group_type is RmdObligationGroupType.TRADITIONAL_401K_PLAN
-                ),
-                Decimal("0"),
-            ),
+            gross_rmd=rmd.household_rmd + workplace_gross,
             qcd=qcd.actual_qcd,
-            taxable_rmd=remaining_ira
-            + sum(
-                (
-                    taxable_by_group.get(item.group_id, Decimal("0"))
-                    for item in obligations.obligations
-                    if item.group_type is RmdObligationGroupType.TRADITIONAL_401K_PLAN
-                ),
-                Decimal("0"),
-            ),
+            taxable_rmd=remaining_ira + workplace_taxable,
             qcd_capacity_shortfall=qcd.unmet_target,
             owners=tuple(annual_owners),
-            warnings=warnings,
+            warnings=tuple(warnings),
             gross_ira_rmd=rmd.household_rmd,
             taxable_ira_rmd=remaining_ira,
-            gross_traditional_401k_rmd=sum(
-                (
-                    item.required_amount
-                    for item in obligations.obligations
-                    if item.group_type is RmdObligationGroupType.TRADITIONAL_401K_PLAN
-                ),
-                Decimal("0"),
-            ),
-            taxable_traditional_401k_rmd=sum(
-                (
-                    taxable_by_group.get(item.group_id, Decimal("0"))
-                    for item in obligations.obligations
-                    if item.group_type is RmdObligationGroupType.TRADITIONAL_401K_PLAN
-                ),
-                Decimal("0"),
-            ),
-            aggregate_gross_rmd=rmd.household_rmd
-            + sum(
-                (
-                    item.required_amount
-                    for item in obligations.obligations
-                    if item.group_type is RmdObligationGroupType.TRADITIONAL_401K_PLAN
-                ),
-                Decimal("0"),
-            ),
-            aggregate_taxable_rmd=remaining_ira
-            + sum(
-                (
-                    taxable_by_group.get(item.group_id, Decimal("0"))
-                    for item in obligations.obligations
-                    if item.group_type is RmdObligationGroupType.TRADITIONAL_401K_PLAN
-                ),
-                Decimal("0"),
-            ),
-            obligation_groups=tuple(
-                AnnualRmdObligationGroupResult(
-                    group_id=item.group_id,
-                    group_type=item.group_type,
-                    owner_id=item.owner_id,
-                    account_ids=item.account_ids,
-                    prior_year_end_balances=item.prior_year_end_balances,
-                    balance_date=item.balance_date,
-                    distribution_year=item.distribution_year,
-                    payment_deadline=item.payment_deadline,
-                    divisor=item.divisor,
-                    required_amount=item.required_amount,
-                    ytd_paid=(
-                        prior_rmd_paid_by_owner.get(item.owner_id, Decimal("0"))
-                        if item.group_type is RmdObligationGroupType.IRA_OWNER_AGGREGATE
-                        else Decimal("0")
-                    ),
-                    taxable_amount=taxable_by_group.get(item.group_id, Decimal("0")),
-                    rule_dataset_id=item.rule_dataset_id,
-                    timing_rule=item.timing_rule,
-                    timing_provenance=item.timing_provenance,
-                )
-                for item in obligations.obligations
-            ),
+            gross_traditional_401k_rmd=workplace_gross,
+            taxable_traditional_401k_rmd=workplace_taxable,
+            aggregate_gross_rmd=rmd.household_rmd + workplace_gross,
+            aggregate_taxable_rmd=remaining_ira + workplace_taxable,
+            obligation_groups=tuple(results),
         ),
         entries,
         historical_tax_entries,
@@ -1700,46 +1836,38 @@ def _post_transactions(
 
 def _reject_early_pretax_movements(
     early: list[AnnualTransactionInput],
-    plan: PlanInput,
+    declared: list[AnnualTransactionInput],
     accounts: dict[str, AccountInput],
-    prior_year_end_balances: dict[str, Decimal],
-    year: int,
-    rules: RmdQcdRules,
+    obligations: RmdObligationCalculationResult,
+    carried: dict[str, _DeferredFirstRmd],
+    issued: dict[str, _DeferredFirstRmd],
 ) -> None:
-    movements = [
-        item
-        for item in early
-        if item.transaction_type
-        in {
+    owners_due = {item.owner_id for item in obligations.obligations if item.required_amount > 0}
+    early_ids = {item.id for item in early}
+    for item in declared:
+        if item.transaction_type not in {
             TransactionType.ROTH_CONVERSION,
             TransactionType.PRETAX_ROLLOVER,
-        }
-    ]
-    if not movements:
-        return
-    obligations = calculate_rmd_obligations(
-        year,
-        tuple(RmdOwnerInput(owner_id=p.id, date_of_birth=p.date_of_birth) for p in plan.people),
-        tuple(
-            RmdAccountInput(
-                account_id=a.id,
-                owner_id=a.owner_id,
-                account_type=a.account_type,
-                prior_year_end_balance=prior_year_end_balances[a.id],
-                workplace_plan_rmd=a.workplace_plan_rmd,
-            )
-            for a in accounts.values()
-        ),
-        rules,
-    )
-    owners_due = {item.owner_id for item in obligations.obligations if item.required_amount > 0}
-    for item in movements:
+        }:
+            continue
         source = accounts.get(item.source_account_id or "")
-        if source is not None and source.owner_id in owners_due:
+        if source is None:
+            continue
+        group_id = f"traditional-401k:{source.id}"
+        carry = carried.get(group_id)
+        if (
+            (item.id in early_ids and source.owner_id in owners_due)
+            or group_id in issued
+            or (
+                carry is not None
+                and item.posting_date is not None
+                and item.posting_date < carry.posting_date
+            )
+        ):
             raise CalculationInputError(
                 "rmd_before_pretax_movement",
                 "Conversion or rollover cannot precede the modeled RMD settlement date",
-                year=year,
+                year=obligations.tax_year,
                 source_ids=(item.id,),
             )
 

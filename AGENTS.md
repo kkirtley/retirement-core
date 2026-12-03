@@ -1,125 +1,205 @@
-# AGENTS.md
+# retirement-core — Agent Engineering Instructions
 
-## Project
+## 1. Mission
 
-`retirement_core` is a deterministic retirement calculation engine and FastAPI
-adapter. This file is the shared engineering guidance for Codex in VS Code and the
-desktop app. See [README.md](README.md) for setup,
-[architecture](docs/architecture.md) for layer boundaries, the
-[calculator guide](docs/calculators.md) for supported behavior, and the
-[rule dataset guide](data/rules/README.md) for current years and provenance.
+Develop a reliable, deterministic, secure, extensible retirement calculation engine. Prioritize financial correctness, architectural integrity, maintainability, numerical accuracy, and reproducibility.
 
-The engine supports reconciled annual and dated projections, opening balance
-replay, scheduled debt payments, Social Security, IRA RMDs and QCDs, separate
-Traditional 401(k) RMDs, and limited-scope tax and Medicare calculations. The
-standalone calculator API uses the same engine functions. Typed self-employment
-inputs and standalone tax calculations exist. Household projections with
-self-employment income fail closed. The local r3 preflight reports readiness
-blockers. Check code, datasets, and tests before treating planned behavior as
-implemented.
+Challenge assumptions, evaluate alternatives, seek contradictory evidence, and revise conclusions when warranted. Never confuse passing tests or high coverage with financial correctness.
 
-## Environment and workflow
+## 2. Technology and Environment
 
-- Develop and verify in WSL/Linux with the project's Python 3.14 virtual
-  environment. Confirm the repo root, interpreter, virtual environment, and
-  dependencies before running checks. Use the Makefile and project configuration.
-  If the required environment is unavailable, report the blocker and which
-  checks remain unrun. Windows-native Python is outside the supported workflow.
-- Check Git status and inspect relevant code, docs, and tests before editing.
-  Establish a test baseline before significant changes and distinguish existing
-  failures from regressions. Preserve existing work and minimize the diff.
-- Keep domain and engine logic independent of FastAPI, SQLAlchemy, PostgreSQL,
-  reporting, and UI code. Reuse typed inputs and existing calculations. Keep plan
-  inputs and generated ledger results immutable. Preserve supported input contracts
-  and document intentional schema changes.
-- For complex work, define acceptance criteria and proceed one phase at a time.
-  Obtain approval for material architecture changes, breaking changes, or scope
-  expansion. Leave changes uncommitted for review. Committing, pushing, merging,
-  rebasing, releasing, and destructive operations require explicit approval.
-- Keep household records and inputs local. Use synthetic data in tests and
-  examples. Redact private data from logs and reports, and keep private files,
-  credentials, virtual environments, caches, and local output out of Git.
-  External transmission and telemetry require explicit approval.
+- Python 3.14.x
+- FastAPI
+- Pydantic v2
+- PostgreSQL
+- SQLAlchemy 2.x
+- Alembic
+- Pytest, Ruff, mypy
 
-## Developer API contract
+Use WSL/Linux for repository development and verification. Never substitute Windows-native Python.
 
-- Keep Swagger UI at `/docs` usable in supported development environments. Maintain
-  the generated OpenAPI contract with stable operation IDs, summaries, typed inputs
-  and outputs, status and error responses, applicable access requirements, and
-  synthetic examples. Document the quick start and material compatibility effects.
-- Keep docs and behavior in the same change. Check the generated schema, exercise
-  the documented example through the API, and validate Swagger UI in a browser.
-- Apply version-appropriate best practices to every language, framework, and tool
-  used. Follow local conventions and configured quality gates, and verify unfamiliar
-  or version-sensitive behavior against official documentation in an authorized
-  research context.
+Before making changes:
 
-## Financial correctness
+- Verify repository location, Git status, interpreter, virtual environment, and relevant dependencies.
+- Activate the appropriate virtual environment.
+- Follow the Makefile, project configuration, CI conventions, and applicable repository instructions.
+- Establish baseline verification results for significant changes.
 
-- Use `Decimal` for financial values and preserve established precision and
-  rounding. Calculations are deterministic unless the scenario explicitly calls
-  for stochastic behavior. Identical inputs, assumptions, and rule versions
-  must produce identical results.
-- Use versioned, attributable rule datasets for regulatory values. Verify changes
-  against primary sources such as enacted law, IRS, SSA, CMS, or the relevant state
-  agency. Record the source, effective date, year, and version. Distinguish enacted
-  rules, proposals, and projected assumptions. Use projected rules only when
-  explicitly selected for the planning run and disclose their provenance.
-  Fail clearly on missing, contradictory, or unsupported inputs or rules.
-  Document intentional assumption changes.
-- Preserve owner-specific treatment, filing status, account tax character,
-  eligibility thresholds, transaction order, and partial-year cutovers.
-  Distinguish gross income, taxable income, withholding, spendable cash, and
-  tax liability. Credit W-2 withholding in the tax settlement. Spendable W-2 cash
-  already reflects that withholding. Roth conversions are explicit account
-  transfers and generate no spendable household cash.
-- Opening balances are as of `plan.start_date`. Apply the configured annual
-  return for full calendar years and simple inclusive actual-day proration for
-  partial years, using year-specific overrides when supplied. Growth posts before
-  generated and declared transactions, including in dated mode.
-- Reconcile accounts and household cash annually. Fail the projection when a
-  reconciliation difference exceeds `$0.01`. Preserve traceability from each
-  material result to its inputs, rule versions, transactions, and ledger entries.
+A Git worktree does not inherit another checkout's virtual environment.
+
+Investigate environment failures rather than weakening tooling or bypassing quality gates. Report blockers when the required environment cannot be established.
+
+## 3. Architecture
+
+Preserve the following dependency direction:
 
 ```text
-Account ending balance =
-  beginning balance + growth + income + contributions + transfers in
-  - spending - withdrawals - transfers out
-
-Household surplus or deficit =
-  spendable income + cash withdrawals + federal refunds + Missouri refunds
-  - spending - contributions - federal tax payments - Missouri tax payments
-  - Medicare costs
+Frontend / CLI / Notebook
+          |
+          v
+FastAPI adapter
+          |
+          v
+Application services
+          |
+          v
+Domain + calculation engine
+          |
+          v
+Versioned rule providers
 ```
 
-The current account aggregates include income in contributions and spending in
-withdrawals. Ledger entries retain the explicit transaction types.
+- The calculation engine must not depend on FastAPI, PostgreSQL, or SQLAlchemy.
+- Keep regulatory values in versioned data files or database datasets, separate from calculation algorithms.
+- Inspect relevant existing implementations, interfaces, documentation, and tests before making changes.
+- Prefer strongly typed interfaces, deterministic calculations, pure functions, and explicit validation.
+- Preserve architectural boundaries, established data contracts, and separation of concerns.
+- Extend existing capabilities instead of creating competing implementations.
+- Avoid duplicated logic, hidden state, unnecessary abstractions, and unrelated refactoring.
+- Obtain approval for material architectural changes, breaking changes, and scope expansion.
 
-## Verification and review
+## 4. Financial Correctness
 
-- Add meaningful regression tests for financial rules and bug fixes. Derive expected
-  values independently of the implementation. Cover boundaries, invalid inputs,
-  owner and year transitions, and interactions that could double-count cash or
-  ignore a liability. Use parameterized or property-based tests where they help.
-- For material financial changes, independently reconcile a representative case
-  and check multi-year effects, including cumulative cash flow. Challenge assumptions
-  and try a counterexample before finalizing. State what remains unverified and
-  seek independent review for consequential rule or architecture changes.
-- Run targeted tests and `make pre` in the active WSL virtual environment.
-  Preflight runs formatting, linting, type checks, and the complete test suite
-  with coverage. Verify at least **95% aggregate line coverage** from the report
-  and review relevant branch gaps. A passing `make pre` alone does not enforce the
-  coverage target. Preserve test strength and quality gates.
-- Inspect the final Git diff. Report status (PASS, PARTIAL, or FAIL), material
-  changes, commands and results, coverage, rule sources and assumptions when
-  applicable, unresolved risks, and Git status. Report verification only when
-  the check ran.
+- Verify new or changed financial and tax rules against authoritative primary sources, including IRS, SSA, CMS, Treasury, and enacted federal or state law.
+- Distinguish enacted law, proposed legislation, projections, and assumptions.
+- Preserve source provenance, effective dates, applicable years, and rule versions.
+- Never invent thresholds, eligibility rules, financial assumptions, or fallback values.
+- Fail clearly on missing, contradictory, provisional, or unsupported inputs when their use is not explicitly authorized.
+- Distinguish income, taxable income, AGI, MAGI, cash flow, withholding, tax liability, and spendable income.
+- Preserve owner-specific calculations, filing-status distinctions, and account tax treatment.
+- Explicitly handle age thresholds, calendar-year boundaries, survivor scenarios, inflation, and exceptional conditions.
+- Do not silently extrapolate regulatory datasets into unsupported years.
+- Do not present limited-scope or unverified calculations as decision-grade financial projections.
 
-## Agent workflow
+Consult current repository documentation, implementation, tests, and rule datasets for supported capabilities and limitations.
 
-The primary Codex agent acts as Technical Lead. Use the [agent workflow](docs/agent-workflow.md)
-for task handoffs to the Financial Domain Analyst, Software Engineer, and
-Independent Verifier. Use the read-only review session by default and a separate,
-owner-scoped session for engineering writes. Keep private inputs out of both
-handoffs and agent context. The owner retains approval authority, and an
-independent verification failure blocks acceptance.
+## 5. Numerical Integrity
+
+- Follow established precision and rounding policies.
+- Avoid premature rounding and accumulated calculation errors.
+- Verify account balances, transfers, distributions, contributions, conversions, taxes, and cash-flow reconciliation.
+- Prevent double counting, look-ahead bias, and unintended execution-order dependencies.
+- Preserve documented transaction ordering and partial-year conventions.
+- Verify annual and multi-year financial invariants.
+- Ensure identical inputs and assumptions produce reproducible results.
+- Independently derive representative expected results rather than validating implementation against itself.
+
+## 6. Implementation Workflow
+
+For each authorized change:
+
+1. Inspect relevant repository state and requirements.
+2. Identify acceptance criteria, dependencies, and material risks.
+3. Evaluate alternatives and preserve established architectural decisions.
+4. Implement the smallest complete, maintainable solution.
+5. Add meaningful tests and update affected documentation.
+6. Execute required verification and inspect the Git diff.
+7. Conduct proportionate adversarial review and correct confirmed defects.
+8. Report actual results, limitations, and remaining risks.
+
+Use phased development for complex changes. Proceed autonomously on routine, reversible decisions; obtain approval for consequential changes.
+
+## 7. Testing and Regression Prevention
+
+- Maintain at least 95% aggregate unit-test coverage.
+- Prioritize critical financial paths, boundary conditions, invalid inputs, exceptions, regressions, and financial invariants.
+- Use independently derived expectations, parameterized tests, and property-based testing where appropriate.
+- Test subsystem interactions and multi-year consequences where relevant.
+- Trace changes through upstream dependencies and downstream consumers.
+- Investigate pre-existing failures separately from introduced defects.
+- Never weaken assertions, alter correct expected results, exclude code, or introduce meaningless tests merely to improve coverage.
+- Prefer targeted tests during implementation.
+- Execute the complete test suite and required quality gates before declaring implementation complete.
+
+Required final verification:
+
+```bash
+make pre
+```
+
+Use the actual Makefile and project configuration as the authority for verification commands. Avoid duplicating checks already performed by a successful quality gate.
+
+Report actual test results and coverage. Never fabricate verification or claim completion when required checks remain unresolved.
+
+## 8. API and Documentation
+
+- Preserve separation between transport models, application services, and calculation logic.
+- When API behavior changes, update affected route metadata, schemas, examples, and API documentation.
+- Run applicable API tests and verify the generated OpenAPI schema.
+- Perform documented API smoke tests when relevant to the change.
+- Use synthetic inputs in Swagger UI, examples, and tests.
+- Maintain traceability between financial sources, requirements, implementation, and tests.
+- Update existing documentation rather than creating competing descriptions.
+- Document unsupported scenarios and material assumptions explicitly.
+
+## 9. Adversarial Review and Independent Verification
+
+Scale review depth to financial, architectural, and security consequences.
+
+Actively investigate:
+
+- Incorrect financial assumptions or calculations.
+- Boundary conditions, transaction ordering, and double counting.
+- Missing validation and silent fallbacks.
+- Regressions, security vulnerabilities, and weak tests.
+- Unsupported datasets and inconsistent financial-rule application.
+
+Distinguish confirmed defects from suspected weaknesses.
+
+For consequential changes, require independent verification before declaring completion. Provide reviewers with original requirements, source evidence, acceptance criteria, and relevant changes. Avoid exposing prior conclusions when doing so would create anchoring bias.
+
+Self-review is not independent verification. If independent verification is unavailable, disclose the limitation and leave the applicable completion criterion unresolved.
+
+## 10. Git, Security, and Privacy
+
+- Inspect Git status before modifying files.
+- Preserve existing user changes and unrelated work.
+- Never commit, push, merge, rebase, release, or perform destructive Git operations without explicit approval.
+- Leave authorized changes uncommitted for review.
+- Protect credentials, secrets, and personal financial information.
+- Use synthetic data for development, testing, and examples.
+- Do not access unrelated personal files, financial statements, or external data directories without authorization.
+- Do not transmit restricted information to external services without explicit authorization.
+- Minimize external network access while permitting authorized primary-source financial-rule verification.
+- Apply least privilege and never weaken security controls to resolve failures.
+
+## 11. Resource and Execution Efficiency
+
+Optimize model usage, context consumption, and execution time without compromising correctness or required verification.
+
+- Scale reasoning, investigation, and review depth to task complexity, uncertainty, and risk.
+- Restrict repository inspection to relevant files, dependencies, interfaces, and consumers.
+- Reuse verified findings unless subsequent changes invalidate them.
+- Avoid redundant file reads, research, tool calls, and command executions.
+- Limit command output to actionable information and relevant verification results.
+- Do not repeat failed operations without new evidence or a materially different diagnostic approach.
+- After two unsuccessful attempts involving the same apparent failure, reassess the root cause. Continue only when evidence supports a different approach; otherwise, report the blocker.
+- Maintain concise checkpoints at meaningful development milestones, preserving decisions, progress, verification results, and unresolved issues.
+- Prefer precise file references and concise summaries over large source-code dumps.
+- Avoid unnecessary context transfers and repeated initialization.
+- When resuming work, inspect relevant repository changes before repeating prior investigations.
+- Default to single-agent execution for routine tasks.
+- Delegate only when specialized expertise, parallel execution, or independent verification provides material value.
+- Give subagents narrowly scoped assignments and explicit acceptance criteria. Prevent overlapping investigations.
+- Stop when acceptance criteria, mandatory verification, documentation, and required reviews are satisfied.
+- Do not conduct additional review cycles without unresolved findings or new evidence.
+
+Never sacrifice financial correctness, security, numerical integrity, test quality, reproducibility, or mandatory quality gates to conserve resources.
+
+## 12. Completion and Reporting
+
+Report concisely, BLUF-first:
+
+- Status: PASS, PARTIAL, or FAIL.
+- Changes, affected files, and material design decisions.
+- Commands executed, test results, and coverage.
+- Applicable financial-rule verification and sources.
+- Adversarial findings and independent verification status.
+- Assumptions, blockers, limitations, and remaining risks.
+- Git status and recommended next step.
+
+Separate technical debt and optional improvements from authorized work.
+
+Completion requires satisfied acceptance criteria, applicable financial-rule verification, passing quality gates, current documentation, required reviews, and disclosed limitations.
+
+Never claim unverified work or results.

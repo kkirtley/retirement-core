@@ -104,12 +104,50 @@ def rmd(request: RmdInput, service: CalculationService) -> RuleResult[RmdResult]
     response_description="Paid, remaining, and excess amounts by obligation.",
 )
 def rmd_ytd(
-    request: RmdYtdInput, service: CalculationService
+    request: Annotated[
+        RmdYtdInput,
+        Body(
+            openapi_examples={
+                "ira_partial_payment": {
+                    "summary": "Synthetic IRA with a partial pre-start payment",
+                    "value": {
+                        "tax_year": 2026,
+                        "projection_start": "2026-12-03",
+                        "owners": [{"owner_id": "a", "date_of_birth": "1950-01-01"}],
+                        "accounts": [
+                            {
+                                "account_id": "ira-a",
+                                "owner_id": "a",
+                                "account_type": "traditional_ira",
+                                "prior_year_end_balance": "237000.00",
+                            }
+                        ],
+                        "payments": [
+                            {
+                                "group_id": "ira:a",
+                                "owner_id": "a",
+                                "posting": {
+                                    "id": "paid",
+                                    "posting_date": "2026-05-01",
+                                    "amount": "3000.00",
+                                    "source_account_id": "ira-a",
+                                    "destination_account_id": "cash",
+                                },
+                            }
+                        ],
+                    },
+                }
+            }
+        ),
+    ],
+    service: CalculationService,
 ) -> RuleResult[tuple[YtdRmdBalance, ...]]:
     """Compare caller-confirmed pre-start gross cash distributions with the RMD.
 
-    Each payment must precede the projection start, belong to its owner and
-    obligation, and be counted once. This audit makes no ledger postings.
+    Choose a supported tax year matching the projection start year. Omit workplace
+    plan details for an IRA. Each payment must precede the projection start in that
+    year, match its owner and obligation, and be counted once. This audit makes
+    no ledger postings.
     """
     return checked_calculation(lambda: service.rmd_ytd(request))
 
